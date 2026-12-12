@@ -39,7 +39,10 @@ a simple home page, so they can slice from any device and send prints to their
   http://10.0.0.125:8090/upload.html. nginx (`homepage/nginx.conf`) proxies
   `/api/` to the `uploader` service (python:3.13-alpine, stdlib only), which
   saves into `prints/`. Same login as the slicers, checked by the uploader.
-- `prints/`: shared folder, mounted at `/config/prints` in both slicers
+- `prints/`: shared folder, mounted at `/config/prints` in both slicers.
+  `FILE_MANAGER_PATH=/config/prints` makes the Selkies sidebar **Files**
+  upload/download use it, from any device. `NO_GAMEPAD=true` disables the
+  gamepad interposer (likely the LD_PRELOAD that crashed Elegoo Slicer).
 
 ## Known status / risks
 - Elegoo Slicer black screen: newer selkies uses labwc and reads
