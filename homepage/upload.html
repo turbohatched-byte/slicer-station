@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Upload">
+<title>Upload · Slicer Station</title>
+<style>
+  :root { --bg:#111315; --panel:#1a1d20; --line:#2a2e33; --text:#e9ecef; --muted:#8b939c;
+          --accent:#f2a33a; --ok:#2bb673; --bad:#e5534b; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--text);
+         font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+         background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);
+         background-size:32px 32px; background-position:-1px -1px; }
+  main { max-width:720px; margin:0 auto; padding:32px 20px 64px; }
+  a.back { color:var(--muted); text-decoration:none; font-size:14px; }
+  h1 { font-size:clamp(28px,5vw,40px); margin:12px 0 4px; letter-spacing:-.02em; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:20px; }
+  .hidden { display:none !important; }
+
+  label { display:block; font-size:14px; color:var(--muted); margin:0 0 6px; }
+  input[type=text], input[type=password] { width:100%; padding:12px 14px; margin-bottom:14px; font-size:16px;
+         color:var(--text); background:#0c0d0f; border:1px solid var(--line); border-radius:9px; }
+  button { font:600 16px system-ui,sans-serif; border:0; border-radius:10px; padding:12px 18px; cursor:pointer; }
+  .primary { background:var(--accent); color:#111; width:100%; }
+  .msg { min-height:22px; margin-top:10px; font-size:14px; color:var(--bad); }
+
+  .drop { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px;
+          text-align:center; min-height:190px; border:2px dashed var(--line); border-radius:14px;
+          padding:24px; cursor:pointer; transition:border-color .15s, background .15s; }
+  .drop.over, .drop:hover { border-color:var(--accent); background:rgba(242,163,58,.06); }
+  .drop .big { font-size:20px; font-weight:600; }
+  .drop .small { color:var(--muted); font-size:14px; }
+  .pick { background:var(--accent); color:#111; }
+
+  .queue { margin-top:14px; display:grid; gap:8px; }
+  .job { background:#0c0d0f; border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:14px; }
+  .job .row { display:flex; justify-content:space-between; gap:10px; }
+  .job .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .bar { height:6px; background:var(--line); border-radius:4px; margin-top:8px; overflow:hidden; }
+  .bar > i { display:block; height:100%; width:0; background:var(--accent); transition:width .2s; }
+  .job.done .bar > i { background:var(--ok); }
+  .job.fail { border-color:var(--bad); }
+
+  h2 { font-size:18px; margin:28px 0 10px; display:flex; justify-content:space-between; align-items:center; }
+  h2 button { background:none; color:var(--muted); font-size:14px; padding:4px 0; }
+  ul.files { list-style:none; margin:0; padding:0; }
+  ul.files li { display:flex; align-items:center; gap:12px; padding:12px 4px; border-bottom:1px solid var(--line); }
+  ul.files li:last-child { border-bottom:0; }
+  .fname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .meta { color:var(--muted); font-size:13px; white-space:nowrap; }
+  .del { background:none; color:var(--muted); padding:6px 8px; font-size:14px; }
+  .del:hover { color:var(--bad); }
+  .empty { color:var(--muted); padding:8px 4px; }
+  .note { margin-top:20px; font-size:14px; color:var(--muted); border-left:3px solid var(--line); padding-left:12px; }
+  code { font:13px ui-monospace,Menlo,monospace; background:#0c0d0f; border:1px solid var(--line); padding:1px 6px; border-radius:5px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="./">← Slicer Station</a>
+  <h1>Upload models</h1>
+  <p class="sub">Send 3MF, STL or STEP files from this device to your slicers.</p>
+
+  <!-- Login -->
+  <form id="login" class="panel hidden" autocomplete="on">
+    <label for="u">User name</label>
+    <input id="u" type="text" autocomplete="username" autocapitalize="none" required>
+    <label for="p">Password</label>
+    <input id="p" type="password" autocomplete="current-password" required>
+    <button class="primary" type="submit">Log in</button>
+    <div class="msg" id="loginMsg"></div>
+  </form>
+
+  <!-- Uploader -->
+  <section id="app" class="hidden">
+    <div class="panel">
+      <div class="drop" id="drop" role="button" tabindex="0">
+        <div class="big">Tap to choose files</div>
+        <div class="small">or drag them here · 3MF, STL, STEP, OBJ, AMF, G-code</div>
+        <button class="pick" type="button" tabindex="-1">Choose files</button>
+      </div>
+      <input id="file" type="file" multiple class="hidden">
+      <div class="queue" id="queue"></div>
+    </div>
+
+    <h2>In the prints folder <button id="refresh" type="button">Refresh</button></h2>
+    <div class="panel"><ul class="files" id="files"><li class="empty">Loading…</li></ul></div>
+
+    <p class="note">In Elegoo Slicer or OrcaSlicer, choose <b>File → Import</b> (or <b>Open Project</b> for a 3MF)
+      and go to <code>/config/prints</code>.</p>
+    <p class="note" style="margin-top:8px"><a href="#" id="logout" style="color:var(--muted)">Log out</a></p>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const KEY = "slicerStationAuth";
+let auth = null;
+try { auth = sessionStorage.getItem(KEY) || localStorage.getItem(KEY); } catch (e) {}
+
+function remember(v) {
+  auth = v;
+  try { v ? localStorage.setItem(KEY, v) : (localStorage.removeItem(KEY), sessionStorage.removeItem(KEY)); } catch (e) {}
+}
+
+function showLogin(msg) {
+  $("app").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  $("loginMsg").textContent = msg || "";
+}
+function showApp() {
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  loadFiles();
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { ...(opts.headers || {}), Authorization: auth || "" } });
+  if (res.status === 401) { remember(null); showLogin("Please log in again."); throw new Error("auth"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong");
+  return data;
+}
+
+$("login").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const token = "Basic " + btoa(unescape(encodeURIComponent($("u").value + ":" + $("p").value)));
+  const res = await fetch("api/files", { headers: { Authorization: token } }).catch(() => null);
+  if (!res) return showLogin("Can't reach the server.");
+  if (res.status === 401) return showLogin("Wrong user name or password.");
+  remember(token);
+  showApp();
+});
+
+$("logout").addEventListener("click", (e) => { e.preventDefault(); remember(null); showLogin(); });
+
+// ---- file list ---------------------------------------------------------
+function size(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(0) + " KB";
+  return (n / 1048576).toFixed(1) + " MB";
+}
+function when(t) {
+  const d = new Date(t * 1000);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " +
+         d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+async function loadFiles() {
+  const list = $("files");
+  try {
+    const { files } = await api("api/files");
+    list.innerHTML = "";
+    if (!files.length) { list.innerHTML = '<li class="empty">No files yet.</li>'; return; }
+    for (const f of files) {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "fname"; name.textContent = f.name;
+      const meta = document.createElement("span");
+      meta.className = "meta"; meta.textContent = size(f.size) + " · " + when(f.mtime);
+      const del = document.createElement("button");
+      del.className = "del"; del.type = "button"; del.textContent = "Delete";
+      del.addEventListener("click", async () => {
+        if (!confirm("Delete " + f.name + "?")) return;
+        try { await api("api/delete?name=" + encodeURIComponent(f.name), { method: "POST" }); loadFiles(); }
+        catch (err) { if (err.message !== "auth") alert(err.message); }
+      });
+      li.append(name, meta, del);
+      list.append(li);
+    }
+  } catch (err) {
+    if (err.message !== "auth") list.innerHTML = '<li class="empty">Couldn\'t load files.</li>';
+  }
+}
+$("refresh").addEventListener("click", loadFiles);
+
+// ---- uploads -----------------------------------------------------------
+const OK = /\.(3mf|stl|step|stp|obj|amf|gcode)$/i;
+
+function upload(file) {
+  const job = document.createElement("div");
+  job.className = "job";
+  job.innerHTML = '<div class="row"><span class="name"></span><span class="pct">0%</span></div><div class="bar"><i></i></div>';
+  job.querySelector(".name").textContent = file.name;
+  $("queue").prepend(job);
+  const pct = job.querySelector(".pct"), bar = job.querySelector(".bar > i");
+
+  if (!OK.test(file.name)) {
+    job.classList.add("fail"); pct.textContent = "Not a model file"; return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "api/upload?name=" + encodeURIComponent(file.name));
+    xhr.setRequestHeader("Authorization", auth || "");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) { const p = Math.round(e.loaded / e.total * 100); bar.style.width = p + "%"; pct.textContent = p + "%"; }
+    };
+    xhr.onload = () => {
+      let data = {}; try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status === 401) { remember(null); showLogin("Please log in again."); }
+      else if (xhr.status === 200) { job.classList.add("done"); bar.style.width = "100%"; pct.textContent = "Saved ✓"; }
+      else { job.classList.add("fail"); pct.textContent = data.error || "Failed"; }
+      resolve();
+    };
+    xhr.onerror = () => { job.classList.add("fail"); pct.textContent = "Connection lost"; resolve(); };
+    xhr.send(file);
+  });
+}
+
+async function uploadAll(files) {
+  for (const f of files) await upload(f);
+  loadFiles();
+}
+
+const drop = $("drop"), picker = $("file");
+drop.addEventListener("click", () => picker.click());
+drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); picker.click(); } });
+picker.addEventListener("change", () => { uploadAll([...picker.files]); picker.value = ""; });
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => uploadAll([...e.dataTransfer.files]));
+
+auth ? showApp() : showLogin();
+</script>
+</body>
+</html>

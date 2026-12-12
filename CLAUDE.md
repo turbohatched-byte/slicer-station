@@ -35,10 +35,17 @@ a simple home page, so they can slice from any device and send prints to their
   extracts `ElegooSlicer_Linux_V1.5.3.5.AppImage` to `/opt/elegooslicer`.
   `root/defaults/autostart` and `autostart_wayland` launch `/opt/elegooslicer/AppRun`.
 - `homepage/index.html`: landing page with links + printer connection help
+- `homepage/upload.html` + `uploader/server.py`: upload page (iPad-friendly) at
+  http://10.0.0.125:8090/upload.html. nginx (`homepage/nginx.conf`) proxies
+  `/api/` to the `uploader` service (python:3.13-alpine, stdlib only), which
+  saves into `prints/`. Same login as the slicers, checked by the uploader.
 - `prints/`: shared folder, mounted at `/config/prints` in both slicers
 
 ## Known status / risks
-- **The Elegoo Slicer image has NOT been test-built.** Checked: the AppImage's
+- Elegoo Slicer black screen was fixed: newer selkies uses labwc and copies
+  `/defaults/autostart_wayland` to `/config/.config/labwc/autostart` on first
+  run; a stale copy there must be deleted if the launch command changes.
+- **The Elegoo Slicer image was first built on the user's server, not tested here.** Checked: the AppImage's
   binary only lacks libwebkit2gtk-4.1, libjavascriptcoregtk-4.1, libmspack,
   libGLU and libOpenGL, which the Dockerfile installs (same as the official
   OrcaSlicer image). If the window doesn't appear, check

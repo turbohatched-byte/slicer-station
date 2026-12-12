@@ -34,6 +34,7 @@
   .card:hover { transform: translateY(-3px); border-color: var(--accent); }
   .card.orca { --accent: var(--orca); }
   .card.elegoo { --accent: var(--elegoo); }
+  .card.upload { --accent: #6aa9ff; }
   .card h2 { margin: 6px 0 6px; font-size: 24px; }
   .card p { margin: 0 0 18px; color: var(--muted); font-size: 15px; }
   .tag { font: 600 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
@@ -75,6 +76,12 @@
       <p>The open-source slicer Elegoo Slicer is built on. Handy for other printers and newer features.</p>
       <span class="open">Open OrcaSlicer →</span>
       <span class="addr" data-port="3001"></span>
+    </a>
+    <a class="card upload" href="upload.html">
+      <div class="tag">From iPad or phone</div>
+      <h2>Upload models</h2>
+      <p>Send 3MF or STL files from this device. They show up in both slicers under /config/prints.</p>
+      <span class="open">Upload files →</span>
     </a>
   </div>
 

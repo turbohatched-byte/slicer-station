@@ -1,6 +1,7 @@
 # Slicer Station: OrcaSlicer + Elegoo Slicer in your browser, plus a home page.
 #
 #   Home page ......... http://SERVER-IP:8090
+#   Upload page ....... http://SERVER-IP:8090/upload.html
 #   OrcaSlicer ........ https://SERVER-IP:3001
 #   Elegoo Slicer ..... https://SERVER-IP:3011
 #
@@ -17,6 +18,24 @@ services:
       - "8090:80"
     volumes:
       - ./homepage:/usr/share/nginx/html:ro
+      - ./homepage/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - uploader
+    restart: unless-stopped
+
+  uploader:
+    image: python:3.13-alpine
+    container_name: slicer-uploader
+    user: "${PUID}:${PGID}"
+    environment:
+      - SLICER_USER=${SLICER_USER}
+      - SLICER_PASSWORD=${SLICER_PASSWORD}
+      - PRINTS_DIR=/prints
+      - MAX_UPLOAD_MB=500
+    volumes:
+      - ./uploader/server.py:/app/server.py:ro
+      - ./prints:/prints
+    command: ["python", "-u", "/app/server.py"]
     restart: unless-stopped
 
   orcaslicer:

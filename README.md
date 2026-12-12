@@ -12,6 +12,7 @@ from any browser and send prints to your Centauri Carbon 2.
 | `elegooslicer/`         | Recipe that builds the Elegoo Slicer container        |
 | `homepage/index.html`   | The home page with buttons for each slicer            |
 | `prints/`               | Drop STL/3MF files here; both slicers can see them    |
+| `uploader/`             | Upload page backend (send files from iPad/phone)      |
 | `data/` (created later) | Slicer settings and profiles, kept between restarts   |
 
 ## 1. Copy the folder to your server
@@ -62,6 +63,12 @@ Go to **http://SERVER-IP:8090** in any browser.
 The first time, the browser warns the page "isn't private". That's the
 self-signed certificate; click **Advanced → Continue/Proceed**. Then log in
 with the user and password from `.env`.
+
+## Upload from iPad or phone
+
+Open **http://SERVER-IP:8090/upload.html** (or tap *Upload models* on the home
+page), log in with your `.env` user and password, and pick files. They land in
+`prints/`, which both slicers see as `/config/prints`.
 
 ## 5. Connect the printer (once per slicer)
 
