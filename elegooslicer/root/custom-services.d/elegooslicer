@@ -1,0 +1,10 @@
+#!/usr/bin/with-contenv bash
+# Runs Elegoo Slicer as a background service (the same way `docker exec` does),
+# instead of from the desktop's autostart, where it crashed on /dev/urandom.
+for i in $(seq 1 60); do
+  [ -S /tmp/.X11-unix/X0 ] && break
+  sleep 1
+done
+sleep 2
+cd /config
+exec s6-setuidgid abc env HOME=/config DISPLAY=:0 /usr/local/bin/elegoo-launch

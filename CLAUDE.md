@@ -45,10 +45,13 @@ a simple home page, so they can slice from any device and send prints to their
 - Elegoo Slicer black screen: newer selkies uses labwc and reads
   `/config/.config/labwc/autostart`. Launching from there failed (exited in
   ~0.4s) though a manual `docker exec -u abc -e DISPLAY=:0 ... AppRun` worked.
-  Now `/custom-cont-init.d/99-elegoo-autostart` rewrites that file on every
-  start to run `/usr/local/bin/elegoo-launch`, which sets DISPLAY=:0, waits for
-  X, relaunches on exit, and logs to `/config/elegooslicer.log`
-  (on the host: `data/elegooslicer/elegooslicer.log`).
+  Log showed: `random_device failed to open /dev/urandom: Bad address` when
+  launched by the desktop. Now the slicer runs as an s6 custom service
+  (`/custom-services.d/elegooslicer`, as user abc, DISPLAY=:0 — same as the
+  working docker exec) via `/usr/local/bin/elegoo-launch` (relaunches on exit,
+  logs to `data/elegooslicer/elegooslicer.log`). labwc autostart is set to
+  `true` by `/custom-cont-init.d/99-elegoo-autostart`. Compose also sets
+  `seccomp:unconfined` on elegooslicer.
 - **The Elegoo Slicer image was first built on the user's server, not tested here.** Checked: the AppImage's
   binary only lacks libwebkit2gtk-4.1, libjavascriptcoregtk-4.1, libmspack,
   libGLU and libOpenGL, which the Dockerfile installs (same as the official

@@ -70,5 +70,7 @@ services:
       - ./prints:/config/prints
     ports:
       - "3011:3001"
+    security_opt:
+      - seccomp:unconfined   # optional setting from linuxserver's docs for desktop apps
     shm_size: "1gb"
     restart: unless-stopped

@@ -41,11 +41,12 @@ RUN \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*
 
-# /defaults/autostart (X11) and /defaults/autostart_wayland (Wayland, the
-# default in newer base images) tell the desktop to open Elegoo Slicer
+# Elegoo Slicer is started by /custom-services.d/elegooslicer (see that file);
+# the desktop autostart files are set to do nothing.
 COPY root/ /
 RUN chmod +x /defaults/autostart /defaults/autostart_wayland /usr/local/bin/elegoo-launch && \
-    chmod 755 /custom-cont-init.d/99-elegoo-autostart && chown -R root:root /custom-cont-init.d
+    chmod 755 /custom-cont-init.d/99-elegoo-autostart /custom-services.d/elegooslicer && \
+    chown -R root:root /custom-cont-init.d /custom-services.d
 
 EXPOSE 3001
 VOLUME /config
