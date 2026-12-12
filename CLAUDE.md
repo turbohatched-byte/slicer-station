@@ -33,7 +33,7 @@ a simple home page, so they can slice from any device and send prints to their
 - `.env`: login user/password (user must set `SLICER_PASSWORD`), PUID/PGID, TZ
 - `elegooslicer/Dockerfile`: based on `ghcr.io/linuxserver/baseimage-selkies:debiantrixie`,
   extracts `ElegooSlicer_Linux_V1.5.3.5.AppImage` to `/opt/elegooslicer`.
-  `root/defaults/autostart` launches `/opt/elegooslicer/AppRun`.
+  `root/defaults/autostart` and `autostart_wayland` launch `/opt/elegooslicer/AppRun`.
 - `homepage/index.html`: landing page with links + printer connection help
 - `prints/`: shared folder, mounted at `/config/prints` in both slicers
 

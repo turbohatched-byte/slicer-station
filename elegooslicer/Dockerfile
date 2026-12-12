@@ -9,7 +9,8 @@ FROM ghcr.io/linuxserver/baseimage-selkies:debiantrixie
 ARG ELEGOO_VERSION=1.5.3.5
 
 ENV TITLE="Elegoo Slicer" \
-    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    PIXELFLUX_WAYLAND=true
 
 RUN \
   echo "**** install libraries Elegoo Slicer needs ****" && \
@@ -40,8 +41,10 @@ RUN \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*
 
-# /defaults/autostart tells the desktop to open Elegoo Slicer at startup
+# /defaults/autostart (X11) and /defaults/autostart_wayland (Wayland, the
+# default in newer base images) tell the desktop to open Elegoo Slicer
 COPY root/ /
+RUN chmod +x /defaults/autostart /defaults/autostart_wayland
 
 EXPOSE 3001
 VOLUME /config
