@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slicer Station</title>
+<style>
+  :root {
+    --bg: #111315; --panel: #1a1d20; --line: #2a2e33; --text: #e9ecef;
+    --muted: #8b939c; --orca: #2bb673; --elegoo: #f2a33a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background-image: linear-gradient(var(--line) 1px, transparent 1px),
+                      linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 32px 32px; background-position: -1px -1px;
+  }
+  main { max-width: 920px; margin: 0 auto; padding: 48px 20px 64px; }
+  header { margin-bottom: 32px; }
+  .eyebrow { font: 600 12px/1 ui-monospace, Menlo, monospace; letter-spacing: .14em;
+             text-transform: uppercase; color: var(--muted); }
+  h1 { font-size: clamp(32px, 6vw, 48px); line-height: 1.05; margin: 10px 0 8px; letter-spacing: -.02em; }
+  header p { color: var(--muted); margin: 0; max-width: 560px; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card {
+    position: relative; display: block; text-decoration: none; color: inherit;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 24px 24px 22px; overflow: hidden; transition: transform .15s, border-color .15s;
+  }
+  .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--accent); }
+  .card:hover { transform: translateY(-3px); border-color: var(--accent); }
+  .card.orca { --accent: var(--orca); }
+  .card.elegoo { --accent: var(--elegoo); }
+  .card h2 { margin: 6px 0 6px; font-size: 24px; }
+  .card p { margin: 0 0 18px; color: var(--muted); font-size: 15px; }
+  .tag { font: 600 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+  .open { display: inline-flex; align-items: center; gap: 8px; font-weight: 600;
+          background: var(--accent); color: #111; padding: 10px 16px; border-radius: 9px; }
+  .addr { display: block; margin-top: 12px; font: 13px ui-monospace, Menlo, monospace; color: var(--muted); }
+
+  section.help { margin-top: 40px; background: var(--panel); border: 1px solid var(--line);
+                 border-radius: 14px; padding: 24px; }
+  section.help h3 { margin: 0 0 12px; font-size: 18px; }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin: 6px 0; }
+  li b { color: var(--text); }
+  .note { margin-top: 16px; font-size: 14px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 12px; }
+  code { font: 13px ui-monospace, Menlo, monospace; background: #0c0d0f; border: 1px solid var(--line);
+         padding: 1px 6px; border-radius: 5px; }
+  footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Home Lab · 3D Printing</div>
+    <h1>Slicer Station</h1>
+    <p>Slice from any computer, tablet or phone on your network, then send the job straight to the Centauri Carbon 2.</p>
+  </header>
+
+  <div class="cards">
+    <a class="card elegoo" id="elegoo" href="#">
+      <div class="tag">Recommended for CC2</div>
+      <h2>Elegoo Slicer</h2>
+      <p>Elegoo's own slicer with built-in CC2 and CANVAS profiles and direct LAN printing.</p>
+      <span class="open">Open Elegoo Slicer →</span>
+      <span class="addr" data-port="3011"></span>
+    </a>
+    <a class="card orca" id="orca" href="#">
+      <div class="tag">General purpose</div>
+      <h2>OrcaSlicer</h2>
+      <p>The open-source slicer Elegoo Slicer is built on. Handy for other printers and newer features.</p>
+      <span class="open">Open OrcaSlicer →</span>
+      <span class="addr" data-port="3001"></span>
+    </a>
+  </div>
+
+  <section class="help">
+    <h3>First time? Connect the printer</h3>
+    <ol>
+      <li>On the printer's screen, find its <b>IP address</b> (network / Wi-Fi settings).</li>
+      <li>In the slicer, click the <b>Wi-Fi / connect icon</b> next to the printer name.</li>
+      <li>Pick <b>Elegoo Link</b>, type the printer's IP, and enter the access code or PIN if asked.</li>
+      <li>Slice your model, then click <b>Print</b> to send it.</li>
+    </ol>
+    <p class="note">Auto-discovery can't see the printer from inside Docker, so add it by IP. Give the printer a fixed IP in your router so it doesn't change.
+      <br>Files you drop in the server's <code>prints</code> folder show up in both slicers under <code>/config/prints</code>.</p>
+  </section>
+
+  <footer>Your browser will warn about a "not private" certificate the first time. That's expected on your home network; choose Advanced → Continue.</footer>
+</main>
+<script>
+  const host = location.hostname || "localhost";
+  for (const [id, port] of [["elegoo", 3011], ["orca", 3001]]) {
+    const url = `https://${host}:${port}/`;
+    const card = document.getElementById(id);
+    card.href = url;
+    card.querySelector(".addr").textContent = url;
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+# Slicer Station: OrcaSlicer + Elegoo Slicer in your browser, plus a home page.
+#
+#   Home page ......... http://SERVER-IP:8090
+#   OrcaSlicer ........ https://SERVER-IP:3001
+#   Elegoo Slicer ..... https://SERVER-IP:3011
+#
+# Start:   docker compose up -d --build
+# Stop:    docker compose down
+# Update:  docker compose pull && docker compose up -d --build
+
+services:
+
+  homepage:
+    image: nginx:alpine
+    container_name: slicer-home
+    ports:
+      - "8090:80"
+    volumes:
+      - ./homepage:/usr/share/nginx/html:ro
+    restart: unless-stopped
+
+  orcaslicer:
+    image: lscr.io/linuxserver/orcaslicer:latest
+    container_name: orcaslicer
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - CUSTOM_USER=${SLICER_USER}
+      - PASSWORD=${SLICER_PASSWORD}
+    volumes:
+      - ./data/orcaslicer:/config            # settings + profiles survive restarts
+      - ./prints:/config/prints              # shared folder for STL/3MF files
+    ports:
+      - "3001:3001"
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  elegooslicer:
+    build: ./elegooslicer
+    image: local/elegooslicer:latest
+    container_name: elegooslicer
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - CUSTOM_USER=${SLICER_USER}
+      - PASSWORD=${SLICER_PASSWORD}
+    volumes:
+      - ./data/elegooslicer:/config
+      - ./prints:/config/prints
+    ports:
+      - "3011:3001"
+    shm_size: "1gb"
+    restart: unless-stopped

@@ -1,0 +1,56 @@
+# Context for Claude Code
+
+This folder was built in a claude.ai chat and handed off here. The user has
+never written code before: explain steps simply, and ask before anything risky.
+
+## Goal
+Run Elegoo Slicer and OrcaSlicer in the browser on the user's home server, with
+a simple home page, so they can slice from any device and send prints to their
+**Elegoo Centauri Carbon 2 Combo** (CANVAS 4-color unit).
+
+## Where it runs
+- This PC is NOT the server. Deploy to the **Ubuntu home server at 10.0.0.125**
+  over SSH (ask the user for their SSH username; key login may need setting up
+  with `ssh-keygen -t ed25519` + `ssh-copy-id USER@10.0.0.125`).
+- Server: headless Ubuntu Dell mini (i7-7500T, no GPU). Already runs an arr
+  stack, Jellyfin, Mealie and CasaOS — check ports before starting.
+- **The server runs CasaOS** on top of Ubuntu. CasaOS uses port 80 for its
+  dashboard and keeps app data in `/DATA/AppData`. Put this folder at
+  `/DATA/AppData/slicer-station` (needs sudo; chown it to the SSH user) so it
+  sits with the other CasaOS apps.
+- CasaOS's app store can't build images (the Elegoo Slicer one must be built),
+  so deploy with `docker compose` over SSH. The containers will then show in
+  the CasaOS dashboard; tell the user to manage them with docker compose from
+  this folder, not by editing them in CasaOS.
+- Copy this folder to the server (`scp -r`), then run Docker commands there
+  over SSH.
+
+## What's here
+- `docker-compose.yml`: three services
+  - `homepage` (nginx) → http://10.0.0.125:8090
+  - `orcaslicer` (lscr.io/linuxserver/orcaslicer) → https://10.0.0.125:3001
+  - `elegooslicer` (built locally) → https://10.0.0.125:3011
+- `.env`: login user/password (user must set `SLICER_PASSWORD`), PUID/PGID, TZ
+- `elegooslicer/Dockerfile`: based on `ghcr.io/linuxserver/baseimage-selkies:debiantrixie`,
+  extracts `ElegooSlicer_Linux_V1.5.3.5.AppImage` to `/opt/elegooslicer`.
+  `root/defaults/autostart` launches `/opt/elegooslicer/AppRun`.
+- `homepage/index.html`: landing page with links + printer connection help
+- `prints/`: shared folder, mounted at `/config/prints` in both slicers
+
+## Known status / risks
+- **The Elegoo Slicer image has NOT been test-built.** Checked: the AppImage's
+  binary only lacks libwebkit2gtk-4.1, libjavascriptcoregtk-4.1, libmspack,
+  libGLU and libOpenGL, which the Dockerfile installs (same as the official
+  OrcaSlicer image). If the window doesn't appear, check
+  `docker compose logs elegooslicer` and the autostart mechanism of the
+  selkies base image.
+- Printer discovery doesn't work from Docker bridge networking; add the CC2 by
+  IP using **Elegoo Link** (CC2 uses Elegoo's MQTT-based Elegoo Link).
+- Don't expose these ports to the internet.
+
+## Next steps
+1. Get SSH working to 10.0.0.125.
+2. Copy the folder over, have the user set the password in `.env`.
+3. Check ports 8090/3001/3011 are free on the server.
+4. `docker compose up -d --build` on the server; fix any errors.
+5. Confirm the home page and both slicers load, then help connect the printer.
