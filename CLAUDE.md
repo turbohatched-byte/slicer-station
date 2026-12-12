@@ -51,7 +51,9 @@ a simple home page, so they can slice from any device and send prints to their
   working docker exec) via `/usr/local/bin/elegoo-launch` (relaunches on exit,
   logs to `data/elegooslicer/elegooslicer.log`). labwc autostart is set to
   `true` by `/custom-cont-init.d/99-elegoo-autostart`. Compose also sets
-  `seccomp:unconfined` on elegooslicer.
+  `seccomp:unconfined` on elegooslicer. Crash persisted with WAYLAND_DISPLAY set;
+  suspected cause is the session LD_PRELOAD (selkies input interposer), so the
+  launcher logs and unsets LD_PRELOAD.
 - **The Elegoo Slicer image was first built on the user's server, not tested here.** Checked: the AppImage's
   binary only lacks libwebkit2gtk-4.1, libjavascriptcoregtk-4.1, libmspack,
   libGLU and libOpenGL, which the Dockerfile installs (same as the official

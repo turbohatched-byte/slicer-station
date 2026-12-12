@@ -3,6 +3,12 @@
 export DISPLAY="${DISPLAY:-:0}"
 LOG=/config/elegooslicer.log
 
+# The streaming desktop preloads helper libraries (LD_PRELOAD) into every app.
+# They make Elegoo Slicer crash with "random_device failed to open /dev/urandom",
+# so start the slicer without them (it doesn't need gamepad/input helpers).
+echo "=== session LD_PRELOAD was: ${LD_PRELOAD:-none}" >> "$LOG"
+unset LD_PRELOAD
+
 # Keep the log small
 if [ -f "$LOG" ] && [ "$(stat -c %s "$LOG")" -gt 5000000 ]; then : > "$LOG"; fi
 
