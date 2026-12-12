@@ -44,7 +44,8 @@ RUN \
 # /defaults/autostart (X11) and /defaults/autostart_wayland (Wayland, the
 # default in newer base images) tell the desktop to open Elegoo Slicer
 COPY root/ /
-RUN chmod +x /defaults/autostart /defaults/autostart_wayland
+RUN chmod +x /defaults/autostart /defaults/autostart_wayland /usr/local/bin/elegoo-launch && \
+    chmod 755 /custom-cont-init.d/99-elegoo-autostart && chown -R root:root /custom-cont-init.d
 
 EXPOSE 3001
 VOLUME /config

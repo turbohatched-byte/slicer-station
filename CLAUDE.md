@@ -42,9 +42,13 @@ a simple home page, so they can slice from any device and send prints to their
 - `prints/`: shared folder, mounted at `/config/prints` in both slicers
 
 ## Known status / risks
-- Elegoo Slicer black screen was fixed: newer selkies uses labwc and copies
-  `/defaults/autostart_wayland` to `/config/.config/labwc/autostart` on first
-  run; a stale copy there must be deleted if the launch command changes.
+- Elegoo Slicer black screen: newer selkies uses labwc and reads
+  `/config/.config/labwc/autostart`. Launching from there failed (exited in
+  ~0.4s) though a manual `docker exec -u abc -e DISPLAY=:0 ... AppRun` worked.
+  Now `/custom-cont-init.d/99-elegoo-autostart` rewrites that file on every
+  start to run `/usr/local/bin/elegoo-launch`, which sets DISPLAY=:0, waits for
+  X, relaunches on exit, and logs to `/config/elegooslicer.log`
+  (on the host: `data/elegooslicer/elegooslicer.log`).
 - **The Elegoo Slicer image was first built on the user's server, not tested here.** Checked: the AppImage's
   binary only lacks libwebkit2gtk-4.1, libjavascriptcoregtk-4.1, libmspack,
   libGLU and libOpenGL, which the Dockerfile installs (same as the official

@@ -1,0 +1,6 @@
+#!/usr/bin/with-contenv bash
+# Always point the desktop's saved autostart at our launcher,
+# so an old copy in /config can't leave a black screen.
+mkdir -p /config/.config/labwc
+echo "/usr/local/bin/elegoo-launch" > /config/.config/labwc/autostart
+chown abc:abc /config/.config /config/.config/labwc /config/.config/labwc/autostart
