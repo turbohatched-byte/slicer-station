@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#23272c"/><stop offset="1" stop-color="#111315"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#bg)"/>
+  <!-- nozzle -->
+  <rect x="98" y="40" width="60" height="34" rx="8" fill="#e9ecef"/>
+  <path d="M110 74 h36 l-10 26 h-16 z" fill="#e9ecef"/>
+  <!-- printed layers (sliced object) -->
+  <rect x="58"  y="112" width="140" height="18" rx="9" fill="#f2a33a"/>
+  <rect x="68"  y="138" width="120" height="18" rx="9" fill="#f2a33a" opacity=".9"/>
+  <rect x="58"  y="164" width="140" height="18" rx="9" fill="#2bb673"/>
+  <rect x="48"  y="190" width="160" height="18" rx="9" fill="#2bb673" opacity=".9"/>
+</svg>
