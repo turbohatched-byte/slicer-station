@@ -44,7 +44,10 @@ a simple home page, so they can slice from any device and send prints to their
   `launcher` service, python:3.13-alpine, Docker socket mounted), polls
   `/api/slicer/status` until the slicer's HTTPS answers, then redirects to the
   slicer port. Launcher only touches the containers in its `APPS` list.
-  Planned next: auto-stop Elegoo Slicer after a print is sent / after idle.
+  Idle stop: a thread in the launcher stops a slicer after `IDLE_MINUTES`
+  (compose env, default 10) with no ESTABLISHED connection on port 3001 inside
+  the container (read via Docker exec of `cat /proc/net/tcp*`). Planned next:
+  stop Elegoo Slicer right after a print is sent.
 - `prints/`: shared folder, mounted at `/config/prints` in both slicers.
   `FILE_MANAGER_PATH=/config/prints` makes the Selkies sidebar **Files**
   upload/download use it, from any device. `NO_GAMEPAD=true` disables the

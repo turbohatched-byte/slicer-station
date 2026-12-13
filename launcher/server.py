@@ -6,6 +6,10 @@ it answers before opening it. Uses only the Python standard library.
   GET  /api/slicer/status?app=elegoo   {"state": "stopped" | "starting" | "ready"}
   POST /api/slicer/start?app=elegoo    starts the container if it is stopped
 
+It also stops a slicer once no browser has been connected to it for
+IDLE_MINUTES (default 10). It checks once a minute by counting open
+connections to the slicer's web port inside the container.
+
 It talks to Docker through /var/run/docker.sock, but only ever touches the
 containers listed in APPS below. Nothing else on the server can be changed
 through it.
@@ -13,8 +17,11 @@ through it.
 
 import http.client
 import json
+import os
 import socket
 import ssl
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -24,6 +31,8 @@ APPS = {
     "orca": ("orcaslicer", 3001),
 }
 DOCKER_SOCK = "/var/run/docker.sock"
+IDLE_MINUTES = float(os.environ.get("IDLE_MINUTES", "10"))
+CHECK_EVERY = 60  # seconds
 
 
 class DockerConnection(http.client.HTTPConnection):
@@ -38,15 +47,43 @@ class DockerConnection(http.client.HTTPConnection):
         self.sock.connect(DOCKER_SOCK)
 
 
-def docker(method, path):
+def docker(method, path, payload=None, raw=False):
     conn = DockerConnection()
     try:
-        conn.request(method, path)
+        headers, body = {}, None
+        if payload is not None:
+            body = json.dumps(payload).encode()
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body=body, headers=headers)
         resp = conn.getresponse()
-        body = resp.read()
-        return resp.status, (json.loads(body) if body else None)
+        data = resp.read()
+        if raw:
+            return resp.status, data
+        return resp.status, (json.loads(data) if data else None)
     finally:
         conn.close()
+
+
+def browser_connections(container, port):
+    """How many open connections the slicer's web port has right now."""
+    status, data = docker("POST", f"/containers/{container}/exec", {
+        "AttachStdout": True, "AttachStderr": False, "Tty": True,
+        "Cmd": ["cat", "/proc/net/tcp", "/proc/net/tcp6"],
+    })
+    if status != 201:
+        raise RuntimeError(f"Docker exec said {status}")
+    status, out = docker("POST", f"/exec/{data['Id']}/start",
+                         {"Detach": False, "Tty": True}, raw=True)
+    if status != 200:
+        raise RuntimeError(f"Docker exec start said {status}")
+    want = f":{port:04X}"
+    count = 0
+    for line in out.decode(errors="replace").splitlines():
+        parts = line.split()
+        # columns: sl local_address rem_address st ...; st 01 = ESTABLISHED
+        if len(parts) > 3 and parts[1].endswith(want) and parts[3] == "01":
+            count += 1
+    return count
 
 
 def is_running(container):
@@ -76,6 +113,42 @@ def state_of(container, port):
     if not is_running(container):
         return "stopped"
     return "ready" if answers(container, port) else "starting"
+
+
+# container -> last time someone was connected (or it was started)
+last_used = {}
+last_used_lock = threading.Lock()
+
+
+def mark_used(container):
+    with last_used_lock:
+        last_used[container] = time.time()
+
+
+def idle_watch():
+    """Stop slicers that nobody has had open for IDLE_MINUTES."""
+    while True:
+        time.sleep(CHECK_EVERY)
+        for container, port in APPS.values():
+            try:
+                if not is_running(container):
+                    with last_used_lock:
+                        last_used.pop(container, None)
+                    continue
+                with last_used_lock:
+                    last_used.setdefault(container, time.time())
+                if browser_connections(container, port) > 0:
+                    mark_used(container)
+                    continue
+                with last_used_lock:
+                    idle_for = time.time() - last_used[container]
+                if idle_for >= IDLE_MINUTES * 60:
+                    print(f"Stopping {container}: idle for {idle_for / 60:.0f} min", flush=True)
+                    docker("POST", f"/containers/{container}/stop?t=20")
+                    with last_used_lock:
+                        last_used.pop(container, None)
+            except Exception as e:
+                print(f"Idle check for {container} failed: {e}", flush=True)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -119,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
                     msg = (data or {}).get("message", f"Docker said {status}")
                     return self.send_json(500, {"error": msg})
                 print(f"Started {container}", flush=True)
+            mark_used(container)
             self.send_json(200, {"state": state_of(container, port)})
         except Exception as e:
             self.send_json(500, {"error": str(e)})
@@ -128,5 +202,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print("Slicer launcher on port 8001", flush=True)
+    print(f"Slicer launcher on port 8001 (stops slicers after {IDLE_MINUTES:g} idle min)", flush=True)
+    threading.Thread(target=idle_watch, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8001), Handler).serve_forever()

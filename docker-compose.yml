@@ -26,9 +26,12 @@ services:
 
   launcher:
     # Starts a stopped slicer when you click it on the home page.
-    # It can only start the two slicer containers, nothing else.
+    # It also stops a slicer after IDLE_MINUTES with no browser connected.
+    # It only touches the two slicer containers, nothing else.
     image: python:3.13-alpine
     container_name: slicer-launcher
+    environment:
+      - IDLE_MINUTES=10
     volumes:
       - ./launcher/server.py:/app/server.py:ro
       - /var/run/docker.sock:/var/run/docker.sock
