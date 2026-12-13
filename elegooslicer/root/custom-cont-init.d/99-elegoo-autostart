@@ -1,4 +1,11 @@
 #!/usr/bin/with-contenv bash
+# Clear display files left over from the last run. When the container is
+# stopped and started again (start-on-click does this), /tmp is kept, and a
+# stale X lock makes the desktop put its X display somewhere other than :0,
+# so Elegoo Slicer (which uses DISPLAY=:0) can't open a window and exits.
+rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null
+rm -f /tmp/wayland-* 2>/dev/null
+
 # The slicer is started by /custom-services.d/elegooslicer, so make sure the
 # desktop's saved autostart doesn't start a second copy.
 mkdir -p /config/.config/labwc

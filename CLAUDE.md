@@ -70,6 +70,10 @@ a simple home page, so they can slice from any device and send prints to their
   OrcaSlicer image). If the window doesn't appear, check
   `docker compose logs elegooslicer` and the autostart mechanism of the
   selkies base image.
+- Stop/start (start-on-click) keeps the container's /tmp, and a stale X lock
+  sent Xwayland off :0, so the slicer exited 255 in a loop (black screen,
+  GLib "invalid (NULL) pointer instance"). `99-elegoo-autostart` now deletes
+  `/tmp/.X*-lock`, `/tmp/.X11-unix/X*` and `/tmp/wayland-*` at container start.
 - Printer discovery doesn't work from Docker bridge networking; add the CC2 by
   IP using **Elegoo Link** (CC2 uses Elegoo's MQTT-based Elegoo Link).
 - Don't expose these ports to the internet.
