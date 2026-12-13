@@ -104,7 +104,7 @@
   for (const [id, port] of [["elegoo", 3011], ["orca", 3001]]) {
     const url = `https://${host}:${port}/`;
     const card = document.getElementById(id);
-    card.href = url;
+    card.href = `start.html?app=${id}`;   // starts the slicer first if it's stopped
     card.querySelector(".addr").textContent = url;
   }
 </script>

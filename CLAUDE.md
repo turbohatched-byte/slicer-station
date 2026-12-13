@@ -39,6 +39,12 @@ a simple home page, so they can slice from any device and send prints to their
   http://10.0.0.125:8090/upload.html. nginx (`homepage/nginx.conf`) proxies
   `/api/` to the `uploader` service (python:3.13-alpine, stdlib only), which
   saves into `prints/`. Same login as the slicers, checked by the uploader.
+- `homepage/start.html` + `launcher/server.py`: start-on-click. Home page cards
+  link to `start.html?app=elegoo|orca`, which POSTs `/api/slicer/start` (nginx →
+  `launcher` service, python:3.13-alpine, Docker socket mounted), polls
+  `/api/slicer/status` until the slicer's HTTPS answers, then redirects to the
+  slicer port. Launcher only touches the containers in its `APPS` list.
+  Planned next: auto-stop Elegoo Slicer after a print is sent / after idle.
 - `prints/`: shared folder, mounted at `/config/prints` in both slicers.
   `FILE_MANAGER_PATH=/config/prints` makes the Selkies sidebar **Files**
   upload/download use it, from any device. `NO_GAMEPAD=true` disables the
