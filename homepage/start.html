@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starting… · Slicer Station</title>
+<style>
+  :root { --bg: #111315; --panel: #1a1d20; --line: #2a2e33; --text: #e9ecef; --muted: #8b939c; --accent: #f2a33a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 20px; }
+  .box { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 32px; max-width: 440px; width: 100%; text-align: center; }
+  .box::before { content: ""; display: block; height: 4px; margin: -32px -32px 28px; border-radius: 14px 14px 0 0; background: var(--accent); }
+  h1 { margin: 0 0 8px; font-size: 24px; }
+  p { margin: 0; color: var(--muted); }
+  .spin { width: 40px; height: 40px; margin: 0 auto 20px; border: 4px solid var(--line); border-top-color: var(--accent);
+          border-radius: 50%; animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .err .spin { display: none; }
+  .err h1 { color: #ff7a7a; }
+  a { color: var(--accent); }
+  .links { margin-top: 18px; font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="box" id="box">
+  <div class="spin"></div>
+  <h1 id="title">Starting…</h1>
+  <p id="msg">Waking up the slicer. This usually takes 20 to 40 seconds.</p>
+  <p class="links"><a href="/">← Back to Slicer Station</a></p>
+</div>
+<script>
+  const APPS = {
+    elegoo: { name: "Elegoo Slicer", port: 3011, color: "#f2a33a" },
+    orca:   { name: "OrcaSlicer",    port: 3001, color: "#2bb673" },
+  };
+  const key = new URLSearchParams(location.search).get("app");
+  const app = APPS[key];
+  const $ = (id) => document.getElementById(id);
+
+  function fail(text) {
+    $("box").classList.add("err");
+    $("title").textContent = "Couldn't start it";
+    $("msg").textContent = text;
+  }
+
+  async function call(method, path) {
+    const r = await fetch(path, { method, cache: "no-store" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+    return data;
+  }
+
+  async function run() {
+    if (!app) return fail("Unknown slicer.");
+    document.documentElement.style.setProperty("--accent", app.color);
+    document.title = `Starting ${app.name}…`;
+    $("title").textContent = `Starting ${app.name}…`;
+    const target = `https://${location.hostname || "localhost"}:${app.port}/`;
+
+    let { state } = await call("POST", `/api/slicer/start?app=${key}`);
+    const started = Date.now();
+    while (state !== "ready") {
+      if (Date.now() - started > 180000) return fail("It's taking longer than 3 minutes. Try again, or check the server.");
+      await new Promise((r) => setTimeout(r, 1000));
+      ({ state } = await call("GET", `/api/slicer/status?app=${key}`));
+    }
+    $("title").textContent = `Opening ${app.name}…`;
+    $("msg").textContent = "";
+    location.replace(target);
+  }
+
+  run().catch((e) => fail(e.message));
+</script>
+</body>
+</html>
