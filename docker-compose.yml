@@ -14,6 +14,10 @@ services:
   homepage:
     image: nginx:alpine
     container_name: slicer-home
+    labels:             # used by CasaOS for the dashboard tile
+      icon: "http://10.0.0.125:8090/icon.png"
+      web: "8090"
+      origin: "custom"
     ports:
       - "8090:80"
     volumes:
@@ -26,9 +30,12 @@ services:
 
   launcher:
     # Starts a stopped slicer when you click it on the home page.
-    # It can only start the two slicer containers, nothing else.
+    # It also stops a slicer after IDLE_MINUTES with no browser connected.
+    # It only touches the two slicer containers, nothing else.
     image: python:3.13-alpine
     container_name: slicer-launcher
+    environment:
+      - IDLE_MINUTES=10
     volumes:
       - ./launcher/server.py:/app/server.py:ro
       - /var/run/docker.sock:/var/run/docker.sock
@@ -67,6 +74,8 @@ services:
     ports:
       - "3001:3001"
     shm_size: "1gb"
+    cpus: "2.0"        # use at most 2 of the server's 4 CPU threads
+    cpu_shares: 256    # lower priority than other apps (default is 1024), so Jellyfin etc. come first
     restart: unless-stopped
 
   elegooslicer:
@@ -89,4 +98,16 @@ services:
     security_opt:
       - seccomp:unconfined   # optional setting from linuxserver's docs for desktop apps
     shm_size: "1gb"
+    cpus: "2.0"        # use at most 2 of the server's 4 CPU threads
+    cpu_shares: 256    # lower priority than other apps (default is 1024), so Jellyfin etc. come first
     restart: unless-stopped
+
+# CasaOS dashboard tile (ignored by docker compose itself)
+x-casaos:
+  main: homepage
+  index: /
+  port_map: "8090"
+  scheme: http
+  icon: http://10.0.0.125:8090/icon.png
+  title:
+    en_US: Slicer Station
