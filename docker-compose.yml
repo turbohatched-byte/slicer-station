@@ -30,12 +30,15 @@ services:
 
   launcher:
     # Starts a stopped slicer when you click it on the home page.
-    # It also stops a slicer after IDLE_MINUTES with no browser connected.
+    # It also stops a slicer after IDLE_MINUTES with no browser connected,
+    # and Elegoo Slicer SEND_STOP_MINUTES after it sends a print.
     # It only touches the two slicer containers, nothing else.
     image: python:3.13-alpine
     container_name: slicer-launcher
     environment:
       - IDLE_MINUTES=10
+      - PRINTER_IPS=10.0.0.225,10.1.10.252   # Centauri Carbon 2 (home), Centauri Carbon (off-site, via Tailscale)
+      - SEND_STOP_MINUTES=2         # close Elegoo Slicer 2 min after it sends a print
     volumes:
       - ./launcher/server.py:/app/server.py:ro
       - /var/run/docker.sock:/var/run/docker.sock
@@ -68,6 +71,7 @@ services:
       - PASSWORD=${SLICER_PASSWORD}
       - FILE_MANAGER_PATH=/config/prints   # sidebar "Files" uploads/downloads use the shared prints folder
       - NO_GAMEPAD=true                    # no gamepad helper (it crashed Elegoo Slicer)
+      - SELKIES_FRAMERATE=24,8-60          # stream at 24 fps (was 60): much less CPU, still smooth for slicing
     volumes:
       - ./data/orcaslicer:/config            # settings + profiles survive restarts
       - ./prints:/config/prints              # shared folder for STL/3MF files
@@ -90,6 +94,7 @@ services:
       - PASSWORD=${SLICER_PASSWORD}
       - FILE_MANAGER_PATH=/config/prints   # sidebar "Files" uploads/downloads use the shared prints folder
       - NO_GAMEPAD=true                    # no gamepad helper (it crashed Elegoo Slicer)
+      - SELKIES_FRAMERATE=24,8-60          # stream at 24 fps (was 60): much less CPU, still smooth for slicing
     volumes:
       - ./data/elegooslicer:/config
       - ./prints:/config/prints
