@@ -10,8 +10,8 @@ It also stops a slicer once no browser has been connected to it for
 IDLE_MINUTES (default 10). It checks once a minute by counting open
 connections to the slicer's web port inside the container.
 
-If PRINTER_IP is set, it also stops Elegoo Slicer SEND_STOP_MINUTES
-(default 2) after the slicer last uploaded a file to the printer.
+If PRINTER_IPS is set, it also stops Elegoo Slicer SEND_STOP_MINUTES
+(default 2) after the slicer last uploaded a file to one of the printers.
 
 It talks to Docker through /var/run/docker.sock, but only ever touches the
 containers listed in APPS below. Nothing else on the server can be changed
@@ -39,7 +39,10 @@ IDLE_MINUTES = float(os.environ.get("IDLE_MINUTES", "10"))
 # Stop Elegoo Slicer this many minutes after it sends a print to the printer.
 # A send shows up as a connection to the printer's port 80 (file upload);
 # its normal status link uses port 1883 and the camera 8080, so they don't count.
-PRINTER_IP = os.environ.get("PRINTER_IP", "").strip()
+# PRINTER_IPS is a comma-separated list (the CC2 and the CC1 both upload on port 80).
+PRINTER_IPS = [ip.strip() for ip in
+               os.environ.get("PRINTER_IPS", os.environ.get("PRINTER_IP", "")).split(",")
+               if ip.strip()]
 SEND_STOP_MINUTES = float(os.environ.get("SEND_STOP_MINUTES", "2"))
 SEND_APP = "elegoo"
 CHECK_EVERY = 60  # seconds
@@ -175,7 +178,7 @@ def printer_hex(ip, port):
 def send_watch():
     """Stop Elegoo Slicer a little while after it uploads a print."""
     container = APPS[SEND_APP][0]
-    upload = printer_hex(PRINTER_IP, 80)
+    uploads = {printer_hex(ip, 80): ip for ip in PRINTER_IPS}
     last_upload = None
     while True:
         time.sleep(5)
@@ -183,9 +186,10 @@ def send_watch():
             if not is_running(container):
                 last_upload = None
                 continue
-            if any(remote == upload for _, remote, _ in tcp_table(container)):
+            sending = [uploads[r] for _, r, _ in tcp_table(container) if r in uploads]
+            if sending:
                 if last_upload is None:
-                    print(f"{container} is sending a print to {PRINTER_IP}", flush=True)
+                    print(f"{container} is sending a print to {sending[0]}", flush=True)
                 last_upload = time.time()
             elif last_upload and time.time() - last_upload >= SEND_STOP_MINUTES * 60:
                 print(f"Stopping {container}: print sent", flush=True)
@@ -250,7 +254,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     print(f"Slicer launcher on port 8001 (stops slicers after {IDLE_MINUTES:g} idle min)", flush=True)
     threading.Thread(target=idle_watch, daemon=True).start()
-    if PRINTER_IP:
-        print(f"Will stop Elegoo Slicer {SEND_STOP_MINUTES:g} min after it sends a print to {PRINTER_IP}", flush=True)
+    if PRINTER_IPS:
+        print(f"Will stop Elegoo Slicer {SEND_STOP_MINUTES:g} min after it sends a print to "
+              f"{', '.join(PRINTER_IPS)}", flush=True)
         threading.Thread(target=send_watch, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8001), Handler).serve_forever()

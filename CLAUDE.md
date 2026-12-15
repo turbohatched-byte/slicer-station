@@ -47,11 +47,14 @@ a simple home page, so they can slice from any device and send prints to their
   Idle stop: a thread in the launcher stops a slicer after `IDLE_MINUTES`
   (compose env, default 10) with no ESTABLISHED connection on port 3001 inside
   the container (read via Docker exec of `cat /proc/net/tcp*`).
-  Stop after send: with `PRINTER_IP` set (10.0.0.225), the launcher polls
+  Stop after send: with `PRINTER_IPS` set (CC2 10.0.0.225, off-site CC1
+  10.1.10.252 via Tailscale subnet router `yeet`), the launcher polls
   elegooslicer's TCP table every 5 s and stops it `SEND_STOP_MINUTES` (2) after
   the last connection to printer:80 (the file upload, `PUT /upload`). Measured
   2026-12-15: MQTT status link is :1883 (always open), camera :8080 and :9001
   open after a print starts; :80 appears only during the upload (then TIME_WAIT ~60 s).
+  CC1 (measured same day): status websocket :3030 always open, camera :3031 after
+  start, upload = several parallel :80 connections.
 - Slicers stream at 24 fps by default (`SELKIES_FRAMERATE=24,8-60`; was 60).
 - Slicers have `cpus: "2.0"` and `cpu_shares: 256` so Jellyfin/arr win under load.
 - CasaOS tile: `homepage/icon.png` (+ `icon.svg`) served at :8090/icon.png;
