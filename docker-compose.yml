@@ -30,12 +30,15 @@ services:
 
   launcher:
     # Starts a stopped slicer when you click it on the home page.
-    # It also stops a slicer after IDLE_MINUTES with no browser connected.
+    # It also stops a slicer after IDLE_MINUTES with no browser connected,
+    # and Elegoo Slicer SEND_STOP_MINUTES after it sends a print.
     # It only touches the two slicer containers, nothing else.
     image: python:3.13-alpine
     container_name: slicer-launcher
     environment:
       - IDLE_MINUTES=10
+      - PRINTER_IP=10.0.0.225       # Centauri Carbon 2
+      - SEND_STOP_MINUTES=2         # close Elegoo Slicer 2 min after it sends a print
     volumes:
       - ./launcher/server.py:/app/server.py:ro
       - /var/run/docker.sock:/var/run/docker.sock
