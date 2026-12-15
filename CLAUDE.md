@@ -48,6 +48,7 @@ a simple home page, so they can slice from any device and send prints to their
   (compose env, default 10) with no ESTABLISHED connection on port 3001 inside
   the container (read via Docker exec of `cat /proc/net/tcp*`). Planned next:
   stop Elegoo Slicer right after a print is sent.
+- Slicers stream at 24 fps by default (`SELKIES_FRAMERATE=24,8-60`; was 60).
 - Slicers have `cpus: "2.0"` and `cpu_shares: 256` so Jellyfin/arr win under load.
 - CasaOS tile: `homepage/icon.png` (+ `icon.svg`) served at :8090/icon.png;
   compose has top-level `x-casaos` and `icon`/`web` labels on `homepage`.

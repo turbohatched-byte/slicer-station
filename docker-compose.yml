@@ -68,6 +68,7 @@ services:
       - PASSWORD=${SLICER_PASSWORD}
       - FILE_MANAGER_PATH=/config/prints   # sidebar "Files" uploads/downloads use the shared prints folder
       - NO_GAMEPAD=true                    # no gamepad helper (it crashed Elegoo Slicer)
+      - SELKIES_FRAMERATE=24,8-60          # stream at 24 fps (was 60): much less CPU, still smooth for slicing
     volumes:
       - ./data/orcaslicer:/config            # settings + profiles survive restarts
       - ./prints:/config/prints              # shared folder for STL/3MF files
@@ -90,6 +91,7 @@ services:
       - PASSWORD=${SLICER_PASSWORD}
       - FILE_MANAGER_PATH=/config/prints   # sidebar "Files" uploads/downloads use the shared prints folder
       - NO_GAMEPAD=true                    # no gamepad helper (it crashed Elegoo Slicer)
+      - SELKIES_FRAMERATE=24,8-60          # stream at 24 fps (was 60): much less CPU, still smooth for slicing
     volumes:
       - ./data/elegooslicer:/config
       - ./prints:/config/prints
