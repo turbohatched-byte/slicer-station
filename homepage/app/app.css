@@ -199,3 +199,5 @@ input.plain:focus { outline: none; border-bottom: 1px solid var(--accent); }
 .send-progress { margin-top: 14px; }
 .send-progress .bar { height: 8px; background: #0c0d0f; border-radius: 4px; overflow: hidden; }
 .send-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+button.printer-card { width: 100%; text-align: left; color: var(--text); font: inherit; cursor: pointer; margin-bottom: 14px; }
+.printer-card .chev { color: var(--muted); font-size: 20px; }

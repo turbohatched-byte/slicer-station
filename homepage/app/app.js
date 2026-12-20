@@ -122,6 +122,7 @@ async function route() {
     project = null;
     show("home");
     loadHome();
+    homePrinterStatus();
   }
 }
 
@@ -1209,10 +1210,19 @@ function segPick(id, key) {
 }
 try { Object.assign(sendOpts, JSON.parse(localStorage.getItem("slicerStationSend") || "{}")); } catch (e) {}
 
-$("sendBtn").addEventListener("click", async () => {
+$("sendBtn").addEventListener("click", () => {
   if (!project || !project.slice) return toast("Slice the plate first", true);
   if (!/centauri carbon 2/i.test(project.settings.printer || ""))
     return toast("Send to printer works with the Centauri Carbon 2. Pick it in Print settings and slice again.", true, 6000);
+  openPrinterSheet(true);
+});
+$("homePrinter").addEventListener("click", () => openPrinterSheet(false));
+
+async function openPrinterSheet(withSend) {
+  $("sendTitle").textContent = withSend ? "Send to printer" : "Printer";
+  $("sendOptions").classList.toggle("hidden", !withSend);
+  $("prControls").classList.add("hidden");
+  $("trayList").dataset.key = "";
   openSheet("sendSheet");
   segPick("levelSeg", "level");
   segPick("plateSeg", "plate");
@@ -1224,7 +1234,7 @@ $("sendBtn").addEventListener("click", async () => {
   $("prCode").placeholder = printerCfg.has_code ? "Saved (type to change)" : "Leave empty if none";
   showPrinterForm(!printerCfg.host);
   if (printerCfg.host) refreshPrinter();
-});
+}
 $("prEdit").addEventListener("click", () => showPrinterForm($("prForm").classList.contains("hidden")));
 function showPrinterForm(show) {
   $("prForm").classList.toggle("hidden", !show);
@@ -1252,8 +1262,10 @@ async function refreshPrinter() {
   try { st = await api("printer/status"); } catch (e) { st = { error: e.message }; }
   if ($("sendSheet").classList.contains("hidden")) return;
   printerState = st;
+  if (!st.sending) paintHomePrinter(st);
   const dot = $("prDot");
   if (st.error) {
+    $("prControls").classList.add("hidden");
     $("prName").textContent = printerCfg.host;
     $("prStatus").textContent = st.error;
     dot.className = "pdot bad";
@@ -1264,9 +1276,56 @@ async function refreshPrinter() {
     if (st.busy && st.remaining) text += ` · ${fmtTime(st.remaining)} left`;
     $("prStatus").textContent = text;
     dot.className = "pdot " + (st.busy ? "busy" : "ok");
-    fillTrays(st.trays || []);
+    if (!$("sendOptions").classList.contains("hidden")) fillTrays(st.trays || []);
+    showControls(st);
   }
   statusTimer = setTimeout(refreshPrinter, 8000);
+}
+
+const PAUSED = [2502, 2505];
+function showControls(st) {
+  const printing = st.state === 2 && ![2077, 2503, 2504].includes(st.sub_state);
+  $("prControls").classList.toggle("hidden", !printing);
+  const paused = PAUSED.includes(st.sub_state);
+  $("pauseBtn").textContent = paused ? "Resume" : "Pause";
+  $("pauseBtn").dataset.action = paused ? "resume" : "pause";
+}
+async function printerControl(action) {
+  $("pauseBtn").disabled = $("stopBtn").disabled = true;
+  try {
+    await api("printer/control", { method: "POST", json: { action } });
+    toast({ pause: "Pausing…", resume: "Resuming…", stop: "Stopping the print…" }[action]);
+  } catch (e) { toast(e.message, true, 6000); }
+  $("pauseBtn").disabled = $("stopBtn").disabled = false;
+  setTimeout(refreshPrinter, 1500);
+}
+$("pauseBtn").addEventListener("click", () => printerControl($("pauseBtn").dataset.action || "pause"));
+$("stopBtn").addEventListener("click", () => {
+  if (confirm("Stop this print? It can't be continued afterwards.")) printerControl("stop");
+});
+
+async function homePrinterStatus() {
+  try { printerCfg = await api("printer"); } catch (e) { return; }
+  $("homePrinter").classList.toggle("hidden", !printerCfg.host);
+  if (!printerCfg.host) return;
+  $("hpStatus").textContent = "Checking…";
+  let st;
+  try { st = await api("printer/status"); } catch (e) { st = { error: e.message }; }
+  paintHomePrinter(st);
+}
+function paintHomePrinter(st) {
+  if (st.error) {
+    $("hpName").textContent = "Printer";
+    $("hpStatus").textContent = st.error;
+    $("hpDot").className = "pdot bad";
+    return;
+  }
+  $("hpName").textContent = st.name || "Printer";
+  let text = st.text || "";
+  if (st.state === 2 && st.progress != null) text += ` · ${st.progress}%`;
+  if (st.state === 2 && st.remaining) text += ` · ${fmtTime(st.remaining)} left`;
+  $("hpStatus").textContent = text;
+  $("hpDot").className = "pdot " + (st.busy ? "busy" : "ok");
 }
 
 function fillTrays(trays) {

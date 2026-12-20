@@ -418,6 +418,24 @@ def status(cfg):
     return out
 
 
+CONTROLS = {"pause": 1021, "stop": 1022, "resume": 1023}
+
+
+def control(cfg, action):
+    if action not in CONTROLS:
+        raise PrinterError("Unknown printer action")
+    info = system_info(cfg)
+    try:
+        call(cfg, info["sn"], CONTROLS[action], {})
+    except PrinterError as exc:
+        if exc.args[1:] == (1001,):
+            raise PrinterError(f"This printer doesn't accept '{action}' from the app. Use the printer's screen.")
+        if exc.args[1:] == (1010,):
+            raise PrinterError("The printer is not printing")
+        raise
+    return {"ok": True}
+
+
 def send(cfg, path, name, start=True, level=False, plate="A", timelapse=False, slot_map=None, progress=None):
     """Upload the G-code and (optionally) start printing it. progress(stage, fraction)."""
     info = system_info(cfg)

@@ -1227,6 +1227,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, public_printer(printer_config()))
             if sub == "" and method == "PUT":
                 return self.send_json(200, public_printer(save_printer_config(self.json_body())))
+            if sub == "control" and method == "POST":
+                action = str(self.json_body().get("action", ""))
+                if not printer_lock.acquire(timeout=5):
+                    raise ValueError("The app is busy talking to the printer, try again")
+                try:
+                    return self.send_json(200, elegoo.control(printer_config(), action))
+                except elegoo.PrinterError as exc:
+                    raise ValueError(str(exc.args[0]))
+                finally:
+                    printer_lock.release()
             if sub == "status" and method == "GET":
                 if not printer_lock.acquire(timeout=1):
                     return self.send_json(200, {"text": "Sending…", "busy": True, "trays": [], "sending": True})

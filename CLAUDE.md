@@ -85,6 +85,10 @@ a simple home page, so they can slice from any device and send prints to their
     sending {"type":"PING"} (every 10 s); the app keeps ONE shared session
     with a fixed client_id (printer.json), pings it, closes it after 3 idle
     minutes. (A new session per status poll gave "too many clients".)
+    Pause 1021 / resume 1023 / stop 1022 (params {}) via POST
+    /api/app/printer/control; home page has a printer card that opens the
+    printer sheet without a sliced plate. (Resume 1023 is commented out in
+    elegoo-link's table, so it is the least certain.)
     User's CC2 is at 10.0.0.225. Tested against a fake printer here, then
     CONFIRMED WORKING on the real CC2 (2026-12-20): sent from the iPad and printing.
 

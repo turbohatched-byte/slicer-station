@@ -54,6 +54,11 @@
       <span class="plus">+</span>
       <span><b>Open a model</b><br><span class="muted">STL, 3MF, OBJ, STEP or ZIP</span></span>
     </label>
+    <button class="printer-card home-printer hidden" id="homePrinter">
+      <span class="pdot" id="hpDot"></span>
+      <div class="pinfo"><div class="pname" id="hpName">Printer</div><div class="muted small" id="hpStatus">Tap to check</div></div>
+      <span class="chev">›</span>
+    </button>
     <div id="uploadBox" class="upload hidden">
       <div class="row"><span id="uploadName">Uploading…</span><span id="uploadPct"></span></div>
       <div class="bar"><i id="uploadBar"></i></div>
@@ -221,7 +226,7 @@
 <div id="sendSheet" class="overlay hidden">
   <div class="sheet tall">
     <div class="sheet-head">
-      <h2>Send to printer</h2>
+      <h2 id="sendTitle">Send to printer</h2>
       <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div class="sheet-body">
@@ -229,6 +234,10 @@
         <span class="pdot" id="prDot"></span>
         <div class="pinfo"><div class="pname" id="prName">Printer</div><div class="muted small" id="prStatus">Checking…</div></div>
         <button class="link" id="prEdit">Change</button>
+      </div>
+      <div class="row-btns hidden" id="prControls">
+        <button class="btn" id="pauseBtn">Pause</button>
+        <button class="btn danger" id="stopBtn">Stop print</button>
       </div>
       <div id="prForm" class="hidden">
         <label class="field">Printer IP address
