@@ -1015,9 +1015,21 @@ PRINTER_FILE = os.path.join(DATA, "printer.json")
 def printer_config():
     try:
         with open(PRINTER_FILE) as f:
-            return json.load(f)
+            cfg = json.load(f)
     except (OSError, ValueError):
-        return {"host": os.environ.get("PRINTER_HOST", "")}
+        cfg = {"host": os.environ.get("PRINTER_HOST", "")}
+    if not cfg.get("client_id"):   # one fixed name, so the printer sees one app, not a new one each time
+        cfg["client_id"] = "1_PC_" + str(uuid.uuid4().int % 9000 + 1000)
+        write_printer_config(cfg)
+    return cfg
+
+
+def write_printer_config(cfg):
+    tmp = PRINTER_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, PRINTER_FILE)
 
 
 def save_printer_config(data):
@@ -1029,11 +1041,7 @@ def save_printer_config(data):
         cfg["host"] = host
     if "access_code" in data:
         cfg["access_code"] = str(data["access_code"]).strip()[:64]
-    tmp = PRINTER_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, PRINTER_FILE)
+    write_printer_config(cfg)
     return cfg
 
 

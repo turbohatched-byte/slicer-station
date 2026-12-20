@@ -23,7 +23,9 @@ import os
 import random
 import socket
 import struct
+import threading
 import time
+from contextlib import contextmanager
 import uuid
 from urllib.parse import quote
 
@@ -254,13 +256,15 @@ class Mqtt:
 
 
 class Session:
-    """One registered connection to the printer, used like: with Session(cfg) as s: s.call(1002)."""
+    """One registered connection to the printer. The printer only allows a few at once and
+    forgets a client that stops sending PINGs, so the app keeps one (see session() below)."""
 
-    def __init__(self, cfg, sn=None):
+    def __init__(self, cfg, sn=None, client_id=None):
         self.cfg = cfg
         self.sn = sn or system_info(cfg)["sn"]
-        self.client = f"1_PC_{random.randint(1000, 9999)}"
+        self.client = client_id or f"1_PC_{random.randint(1000, 9999)}"
         self.request = self.client + "_req"
+        self.dead = False
         self.next_id = random.randint(1000, 60000)
         try:
             self.mqtt = Mqtt(host_of(cfg).split(":")[0], "elegoo", code_of(cfg), self.client)
@@ -284,10 +288,15 @@ class Session:
     def call(self, method, params=None, timeout=10):
         self.next_id += 1
         rid = self.next_id
-        self.mqtt.publish(f"elegoo/{self.sn}/{self.client}/api_request",
-                          json.dumps({"id": rid, "method": method, "params": params or {}}))
-        msg = self.mqtt.wait(self.reply_topic, lambda m: m.get("id") == rid, timeout)
+        try:
+            self.mqtt.publish(f"elegoo/{self.sn}/{self.client}/api_request",
+                              json.dumps({"id": rid, "method": method, "params": params or {}}))
+            msg = self.mqtt.wait(self.reply_topic, lambda m: m.get("id") == rid, timeout)
+        except (OSError, PrinterError) as exc:
+            self.dead = True
+            raise PrinterError(f"Lost the connection to the printer ({exc})")
         if msg is None:
+            self.dead = True
             raise PrinterError("The printer did not answer in time")
         result = msg.get("result") or {}
         err = result.get("error_code", 0)
@@ -295,11 +304,72 @@ class Session:
             raise PrinterError(ERRORS.get(err, f"Printer error {err}"), err)
         return result
 
-    def __enter__(self):
-        return self
+    def ping(self):
+        """Keep the registration alive, as Elegoo's own apps do every 10 seconds."""
+        try:
+            self.mqtt.publish(f"elegoo/{self.sn}/{self.client}/api_request", json.dumps({"type": "PING"}))
+            self.mqtt.wait(self.reply_topic, lambda m: False, 0.3)   # read and drop what has arrived
+        except (OSError, PrinterError):
+            self.dead = True
 
-    def __exit__(self, *exc):
+    def close(self):
+        self.dead = True
         self.mqtt.close()
+
+
+# The one shared connection: opened when needed, kept alive with PINGs, closed after IDLE seconds.
+IDLE = 180
+_link = {"session": None, "key": None, "used": 0.0, "pinger": False}
+_link_lock = threading.RLock()
+
+
+def _pinger():
+    while True:
+        time.sleep(10)
+        with _link_lock:
+            s = _link["session"]
+            if s is None:
+                continue
+            if s.dead or time.time() - _link["used"] > IDLE:
+                s.close()
+                _link["session"] = None
+            else:
+                s.ping()
+
+
+@contextmanager
+def session(cfg, sn):
+    key = (host_of(cfg), code_of(cfg), sn)
+    with _link_lock:
+        if not _link["pinger"]:
+            _link["pinger"] = True
+            threading.Thread(target=_pinger, daemon=True).start()
+        s = _link["session"]
+        if s is not None and (s.dead or _link["key"] != key):
+            s.close()
+            s = _link["session"] = None
+        if s is None:
+            s = Session(cfg, sn, cfg.get("client_id"))
+            _link["session"], _link["key"] = s, key
+        _link["used"] = time.time()
+        try:
+            yield s
+        finally:
+            _link["used"] = time.time()
+            if s.dead:
+                s.close()
+                _link["session"] = None
+
+
+def call(cfg, sn, method, params=None, timeout=10):
+    """One request over the shared connection; if that connection had gone stale, reconnect once."""
+    for attempt in (1, 2):
+        with session(cfg, sn) as s:
+            try:
+                return s.call(method, params, timeout)
+            except PrinterError:
+                if not s.dead or attempt == 2:
+                    raise
 
 
 # ---- what the app uses --------------------------------------------------------
@@ -337,12 +407,11 @@ def describe(result, canvas):
 
 def status(cfg):
     info = system_info(cfg)
-    with Session(cfg, info["sn"]) as s:
-        result = s.call(1002)
-        try:
-            canvas = s.call(2005)
-        except PrinterError:
-            canvas = None
+    result = call(cfg, info["sn"], 1002)
+    try:
+        canvas = call(cfg, info["sn"], 2005)
+    except PrinterError:
+        canvas = None
     out = describe(result, canvas)
     out["name"] = info.get("host_name") or info.get("machine_name") or "Printer"
     out["model"] = info.get("machine_model") or info.get("model") or ""
@@ -353,8 +422,7 @@ def send(cfg, path, name, start=True, level=False, plate="A", timelapse=False, s
     """Upload the G-code and (optionally) start printing it. progress(stage, fraction)."""
     info = system_info(cfg)
     if start:
-        with Session(cfg, info["sn"]) as s:
-            st = describe(s.call(1002), None)
+        st = describe(call(cfg, info["sn"], 1002), None)
         if st["busy"]:
             raise PrinterError(f"The printer is busy ({st['text']}). Try again when it is idle")
     upload(cfg, path, name, lambda done, total: progress and progress("upload", done / total))
@@ -374,14 +442,13 @@ def send(cfg, path, name, start=True, level=False, plate="A", timelapse=False, s
                          for m in (slot_map or [])],
         },
     }
-    with Session(cfg, info["sn"]) as s:
-        try:
-            s.call(1020, params, timeout=20)
-        except PrinterError as exc:
-            if exc.args[1:] == (1026,):   # no levelling data yet: level first, as Elegoo Slicer does
-                params["config"]["printer_check"] = True
-                params["config"]["bedlevel_force"] = True
-                s.call(1020, params, timeout=20)
-            else:
-                raise
+    try:
+        call(cfg, info["sn"], 1020, params, timeout=20)
+    except PrinterError as exc:
+        if exc.args[1:] == (1026,):   # no levelling data yet: level first, as Elegoo Slicer does
+            params["config"]["printer_check"] = True
+            params["config"]["bedlevel_force"] = True
+            call(cfg, info["sn"], 1020, params, timeout=20)
+        else:
+            raise
     return {"started": True}

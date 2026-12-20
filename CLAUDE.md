@@ -81,6 +81,10 @@ a simple home page, so they can slice from any device and send prints to their
     register on elegoo/<sn>/api_register, methods 1002 status, 2005 CANVAS,
     1020 start print (slot_map t/canvas_id/tray_id, print_layout A=textured
     PEI, B=smooth PC). Printer IP/code saved in data/app/printer.json (0600).
+    The CC2 allows only a few registered clients and drops ones that stop
+    sending {"type":"PING"} (every 10 s); the app keeps ONE shared session
+    with a fixed client_id (printer.json), pings it, closes it after 3 idle
+    minutes. (A new session per status poll gave "too many clients".)
     User's CC2 is at 10.0.0.225. Tested only against a fake printer here
     (scratch fake broker), NOT yet against the real CC2.
 
