@@ -119,6 +119,7 @@ a simple home page, so they can slice from any device and send prints to their
     `orca --orient 1 --arrange 0 --export-3mf` on the stored mesh and returns
     the rotation from the 3MF's item × component transform (row-vector 3MF
     matrices, transposed) as a quaternion; the app keeps the model's XY centre.
+    CONFIRMED WORKING on the user's server (2026-12-20).
   - Arrange = shelf packing; what doesn't fit goes to new plates (asks first).
     "Copies…" adds N copies (offers how many fit) and arranges with spill-over.
     Arranging keeps clear of `bed_exclude_area` (CC2: 10 x 20 mm front-right
