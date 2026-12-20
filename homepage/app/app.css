@@ -214,3 +214,14 @@ button.printer-card { width: 100%; text-align: left; color: var(--text); font: i
 .brush-row .val { float: right; color: var(--accent); }
 .brush-row input { width: 100%; accent-color: var(--accent); }
 #modeSeg button { padding-left: 2px; padding-right: 2px; }
+
+/* ---- plates ---- */
+.plate-tools { position: absolute; left: 10px; top: calc(118px + var(--safe-t)); display: flex; flex-direction: column; gap: 8px; }
+.plate-tools.right { left: auto; right: 10px; }
+.plate-tools .tool { position: relative; font-weight: 700; font-size: 16px; }
+.plate-tools .tool.on { border-color: var(--accent); color: var(--accent); }
+.plate-tools .tool .done { position: absolute; right: 5px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.plate-tools .tool.trash { color: var(--muted); }
+.plate-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.plate-row > span { font-size: 13px; color: var(--muted); }
+.plate-row .slot-chip { padding: 6px 12px; }

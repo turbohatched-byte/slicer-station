@@ -821,12 +821,51 @@ def pdir(pid):
 
 def load_project(pid):
     with open(os.path.join(pdir(pid), "project.json")) as f:
-        return json.load(f)
+        return norm_project(json.load(f))
+
+
+MAX_PLATES = 20
+
+
+def norm_project(p):
+    """Fill in plate fields. Each object sits on a plate (0-based); each plate has its own slice
+    in p["slices"]; p["slice"] is the slice of the open plate p["plate"]."""
+    if "slices" not in p:   # projects from before plates had one "slice"
+        p["slices"] = {"0": p["slice"]} if p.get("slice") else {}
+    p["plates"] = max(1, min(MAX_PLATES, int(p.get("plates") or 1)))
+    for o in p.get("objects", []):
+        o["plate"] = max(0, min(p["plates"] - 1, int(o.get("plate") or 0)))
+    p["plate"] = max(0, min(p["plates"] - 1, int(p.get("plate") or 0)))
+    p["slices"] = {k: v for k, v in p["slices"].items() if v and k.isdigit() and int(k) < p["plates"]}
+    p["slice"] = p["slices"].get(str(p["plate"]))
+    return p
+
+
+def plate_of(project, q):
+    """The plate a request is about: ?plate=N, else the open plate."""
+    try:
+        n = int(q.get("plate", project["plate"]))
+    except ValueError:
+        raise ValueError("Bad plate number")
+    if not 0 <= n < project["plates"]:
+        raise ValueError("That plate doesn't exist any more")
+    return n
+
+
+def out_dir(pid, n):
+    return os.path.join(pdir(pid), "output" if n == 0 else f"output-{n + 1}")
+
+
+def drop_slice(project, n):
+    project["slices"].pop(str(n), None)
+    if n == project["plate"]:
+        project["slice"] = None
 
 
 def save_project(project):
     path = os.path.join(PROJECTS, project["id"], "project.json")
     project["updated"] = time.time()
+    norm_project(project)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(project, f, indent=1)
@@ -848,7 +887,8 @@ def new_project(name):
     os.makedirs(os.path.join(path, "meshes"))
     last = last_settings()
     project = {"id": pid, "name": name or "Untitled", "created": time.time(), "updated": time.time(),
-               "objects": [], "settings": last or default_settings(), "slice": None}
+               "objects": [], "settings": last or default_settings(), "slice": None,
+               "slices": {}, "plates": 1, "plate": 0}
     save_project(project)
     return project
 
@@ -938,6 +978,7 @@ def list_projects():
             "objects": len(p.get("objects", [])),
             "thumb": os.path.exists(os.path.join(PROJECTS, pid, "thumb.png")),
             "slice": (p.get("slice") or {}).get("summary"),
+            "plates": p["plates"],
         })
     out.sort(key=lambda p: p["updated"], reverse=True)
     return out
@@ -1010,44 +1051,47 @@ def add_models(project, filename, data):
         write_stl(os.path.join(PROJECTS, project["id"], "meshes", oid + ".stl"), verts)
         obj = {"id": oid, "name": label[:80], "mesh": oid + ".stl", "size": [round(s, 3) for s in size],
                "triangles": len(verts) // 9, "position": None, "quaternion": [0, 0, 0, 1],
-               "scale": [1, 1, 1], "slot": 0}
+               "scale": [1, 1, 1], "slot": 0, "plate": project["plate"]}
         project["objects"].append(obj)
         added.append(obj)
     if not added:
         raise ValueError("No models found in this file")
-    project["slice"] = None
+    drop_slice(project, project["plate"])
     save_project(project)
     return added
 
 
 # ---- slicing ---------------------------------------------------------------
 
-def start_slice(pid, thumb_png):
+def start_slice(pid, plate, thumb_png):
     job = jobs.get(pid)
     if job and job["state"] in ("waiting", "slicing"):
+        if job.get("plate", 0) != plate:
+            raise ValueError(f"Plate {job.get('plate', 0) + 1} is still slicing. Wait for it to finish.")
         return job
-    job = {"state": "waiting", "started": time.time(), "message": "Waiting for the slicer"}
+    job = {"state": "waiting", "started": time.time(), "message": "Waiting for the slicer", "plate": plate}
     jobs[pid] = job
-    threading.Thread(target=slice_job, args=(pid, job, thumb_png), daemon=True).start()
+    threading.Thread(target=slice_job, args=(pid, plate, job, thumb_png), daemon=True).start()
     return job
 
 
-def slice_job(pid, job, thumb_png):
+def slice_job(pid, plate, job, thumb_png):
     try:
         with slice_lock:
             job.update(state="slicing", message="Preparing models", sliced_at=time.time())
             with project_lock(pid):
                 project = load_project(pid)
-            if not project["objects"]:
-                raise ValueError("Add a model first")
+            on_plate = [o for o in project["objects"] if o["plate"] == plate]
+            if not on_plate:
+                raise ValueError("Add a model to this plate first")
             base = pdir(pid)
             work = os.path.join(base, "slice-work")
             shutil.rmtree(work, ignore_errors=True)
             os.makedirs(os.path.join(work, "out"))
             files, slots, painted = [], [], []
             nslots = max(1, len(project["settings"].get("filaments") or []))
-            use_3mf = any(o.get("painted") for o in project["objects"])
-            for i, obj in enumerate(project["objects"]):
+            use_3mf = any(o.get("painted") for o in on_plate)
+            for i, obj in enumerate(on_plate):
                 if obj.get("position") is None:
                     raise ValueError(f"“{obj['name']}” has no place on the plate yet")
                 with open(os.path.join(base, "meshes", obj["mesh"]), "rb") as f:
@@ -1081,7 +1125,7 @@ def slice_job(pid, job, thumb_png):
             colors = [(f.get("color") or SLOT_COLORS[i % 4]).upper()
                       for i, f in enumerate(project["settings"].get("filaments") or [])]
             finish_gcode(gcode, thumb_png, 144, colors)
-            out = os.path.join(base, "output")
+            out = out_dir(pid, plate)
             shutil.rmtree(out, ignore_errors=True)
             os.makedirs(out)
             final = os.path.join(out, "plate.gcode")
@@ -1096,17 +1140,18 @@ def slice_job(pid, job, thumb_png):
             summary = make_summary(stats, g, nlayers)
             warnings = [w.get("message") or w.get("class") or str(w) if isinstance(w, dict) else str(w)
                         for w in result.get("warnings") or []]
-            for plate in result.get("sliced_plates") or []:
-                if plate.get("warning_message"):
-                    warnings.append(plate["warning_message"])
+            for sp in result.get("sliced_plates") or []:
+                if sp.get("warning_message"):
+                    warnings.append(sp["warning_message"])
             shutil.rmtree(work, ignore_errors=True)
 
             with project_lock(pid):
                 project = load_project(pid)
-                project["slice"] = {"summary": summary, "warnings": warnings, "segments": nseg,
-                                    "at": time.time(), "file": download_name(project, g),
-                                    "printer": project["settings"].get("printer", "")}
-                save_project(project)
+                if plate < project["plates"]:
+                    project["slices"][str(plate)] = {
+                        "summary": summary, "warnings": warnings, "segments": nseg, "at": time.time(),
+                        "file": download_name(project, plate), "printer": project["settings"].get("printer", "")}
+                    save_project(project)
             job.update(state="done", message="Done", summary=summary, warnings=warnings,
                        seconds=round(time.time() - job["sliced_at"], 1))
     except subprocess.TimeoutExpired:
@@ -1158,22 +1203,23 @@ def public_printer(cfg):
     return {"host": cfg.get("host", ""), "has_code": bool(cfg.get("access_code"))}
 
 
-def start_print_job(pid, options):
+def start_print_job(pid, plate, options):
     project = load_project(pid)
-    src = os.path.join(pdir(pid), "output", "plate.gcode")
-    if not project.get("slice") or not os.path.exists(src):
+    src = os.path.join(out_dir(pid, plate), "plate.gcode")
+    sliced = project["slices"].get(str(plate))
+    if not sliced or not os.path.exists(src):
         raise ValueError("Slice the plate first")
-    printer = project.get("slice", {}).get("printer") or project["settings"].get("printer", "")
+    printer = sliced.get("printer") or project["settings"].get("printer", "")
     if "centauri carbon 2" not in printer.lower():
         raise ValueError(f"This plate was sliced for {printer or 'another printer'}, not the Centauri Carbon 2. "
                          "Pick the CC2 in Print settings and slice again.")
     if print_jobs.get(pid, {}).get("state") == "sending":
         raise ValueError("Already sending this plate")
-    name = re.sub(r"[^\w.\- ()]+", "_", project["slice"]["file"]).strip() or "print.gcode"
+    name = re.sub(r"[^\w.\- ()]+", "_", sliced["file"]).strip() or "print.gcode"
     if not name.lower().endswith(".gcode"):
         name += ".gcode"
     job = {"state": "sending", "stage": "connect", "fraction": 0, "file": name,
-           "start": bool(options.get("start", True))}
+           "start": bool(options.get("start", True)), "plate": plate}
     print_jobs[pid] = job
 
     def progress(stage, fraction):
@@ -1223,9 +1269,10 @@ def parse_duration(text):
     return total
 
 
-def download_name(project, g):
+def download_name(project, plate=0):
     base = re.sub(r"[^\w\- ]+", "", project["name"]).strip().replace(" ", "_") or "print"
-    return f"{base[:60]}.gcode"
+    more = f"_plate{plate + 1}" if project["plates"] > 1 else ""
+    return f"{base[:60]}{more}.gcode"
 
 
 # ---- HTTP ------------------------------------------------------------------
@@ -1420,12 +1467,20 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.json_body()
                 with project_lock(pid):
                     project = load_project(pid)
-                    changed = False
+                    dirty = set()          # plates whose slice no longer matches
                     if "name" in data:
                         project["name"] = str(data["name"])[:80] or project["name"]
                     if "settings" in data:
+                        if data["settings"] != project["settings"]:
+                            dirty.update(range(project["plates"]))
                         project["settings"] = data["settings"]
-                        changed = True
+                    if "plates" in data:
+                        n = max(1, min(MAX_PLATES, int(data["plates"])))
+                        if n < project["plates"]:   # a plate was removed and the rest renumbered
+                            dirty.update(range(project["plates"]))
+                        project["plates"] = n
+                    if "plate" in data:
+                        project["plate"] = int(data["plate"])
                     if "objects" in data:
                         by_id = {o["id"]: o for o in project["objects"]}
                         new = []
@@ -1439,13 +1494,22 @@ class Handler(BaseHTTPRequestHandler):
                                     shutil.copyfile(paint_path(pid, o["copy_of"]), paint_path(pid, o["id"]))
                             else:
                                 continue
-                            for k in ("position", "quaternion", "scale", "slot", "name"):
+                            before = {k: cur.get(k) for k in ("position", "quaternion", "scale", "slot", "plate")}
+                            if o.get("id") not in by_id:
+                                before = None
+                            for k in ("position", "quaternion", "scale", "slot", "name", "plate"):
                                 if k in o:
                                     cur[k] = o[k]
+                            cur["plate"] = max(0, min(project["plates"] - 1, int(cur.get("plate") or 0)))
+                            if before is None or any(before[k] != cur.get(k) for k in before):
+                                dirty.add(cur["plate"])
+                                if before:
+                                    dirty.add(before["plate"])
                             new.append(cur)
                         keep = {o["id"] for o in new}
                         for old in by_id:
                             if old not in keep:
+                                dirty.add(by_id[old]["plate"])
                                 try:
                                     os.remove(paint_path(pid, old))
                                 except OSError:
@@ -1458,9 +1522,8 @@ class Handler(BaseHTTPRequestHandler):
                                 except OSError:
                                     pass
                         project["objects"] = new
-                        changed = True
-                    if changed and not data.get("keep_slice"):
-                        project["slice"] = None
+                    for n in dirty:
+                        drop_slice(project, n)
                     save_project(project)
                 return self.send_json(200, project)
             if sub == "delete" and method == "POST":
@@ -1480,6 +1543,7 @@ class Handler(BaseHTTPRequestHandler):
                     shutil.copytree(os.path.join(base, "paint"), os.path.join(PROJECTS, copy["id"], "paint"),
                                     dirs_exist_ok=True)
                 copy["objects"], copy["settings"] = src["objects"], src["settings"]
+                copy["plates"], copy["plate"] = src["plates"], src["plate"]
                 save_project(copy)
                 return self.send_json(200, copy)
             if sub == "models" and method == "POST":
@@ -1509,7 +1573,7 @@ class Handler(BaseHTTPRequestHandler):
                         elif os.path.exists(path):
                             os.remove(path)
                         obj["painted"] = bool(paint)
-                        project["slice"] = None
+                        drop_slice(project, obj["plate"])
                         save_project(project)
                     return self.send_json(200, {"painted": bool(paint)})
             if sub == "mesh" and method == "GET" and len(parts) == 4:  # meshes never change, so they can be cached
@@ -1530,13 +1594,22 @@ class Handler(BaseHTTPRequestHandler):
                     thumb = None
                     if (data.get("thumbnail") or "").startswith("data:image/png;base64,"):
                         thumb = base64.b64decode(data["thumbnail"].split(",", 1)[1])
-                    return self.send_json(200, start_slice(pid, thumb))
-                job = jobs.get(pid)
-                if not job:
                     project = load_project(pid)
-                    if project.get("slice"):
-                        job = {"state": "done", "summary": project["slice"]["summary"],
-                               "warnings": project["slice"].get("warnings", [])}
+                    plate = int(data.get("plate", project["plate"]))
+                    if not 0 <= plate < project["plates"]:
+                        raise ValueError("That plate doesn't exist any more")
+                    return self.send_json(200, start_slice(pid, plate, thumb))
+                project = load_project(pid)
+                plate = plate_of(project, q)
+                job = jobs.get(pid)
+                if job and (job.get("plate", 0) != plate or
+                            (job["state"] == "done" and str(plate) not in project["slices"])):
+                    job = None
+                if not job:
+                    sliced = project["slices"].get(str(plate))
+                    if sliced:
+                        job = {"state": "done", "summary": sliced["summary"],
+                               "warnings": sliced.get("warnings", []), "at": sliced.get("at")}
                     else:
                         job = {"state": "none"}
                 job = dict(job)
@@ -1545,20 +1618,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, job)
             if sub == "print":
                 if method == "POST":
-                    return self.send_json(200, start_print_job(pid, self.json_body()))
+                    plate = plate_of(load_project(pid), q)
+                    return self.send_json(200, start_print_job(pid, plate, self.json_body()))
                 return self.send_json(200, print_jobs.get(pid) or {"state": "none"})
             if sub == "preview" and method == "GET":
-                return self.send_file(os.path.join(base, "output", "preview.bin"), "application/octet-stream")
+                plate = plate_of(load_project(pid), q)
+                return self.send_file(os.path.join(out_dir(pid, plate), "preview.bin"), "application/octet-stream")
             if sub == "gcode" and method == "GET":
                 project = load_project(pid)
-                name = (project.get("slice") or {}).get("file") or "print.gcode"
-                return self.send_file(os.path.join(base, "output", "plate.gcode"), "text/x.gcode", download=name)
+                plate = plate_of(project, q)
+                name = (project["slices"].get(str(plate)) or {}).get("file") or "print.gcode"
+                return self.send_file(os.path.join(out_dir(pid, plate), "plate.gcode"), "text/x.gcode", download=name)
             if sub == "save-to-prints" and method == "POST":
                 project = load_project(pid)
-                src = os.path.join(base, "output", "plate.gcode")
-                if not project.get("slice") or not os.path.exists(src):
+                plate = plate_of(project, q)
+                src = os.path.join(out_dir(pid, plate), "plate.gcode")
+                sliced = project["slices"].get(str(plate))
+                if not sliced or not os.path.exists(src):
                     raise ValueError("Slice the plate first")
-                name = project["slice"]["file"]
+                name = sliced["file"]
                 root, ext = os.path.splitext(name)
                 dst, n = os.path.join(PRINTS_DIR, name), 2
                 while os.path.exists(dst):

@@ -99,8 +99,13 @@ log in with your `.env` user and password. It works like a phone slicer:
    fingers still turn the view). Painting "add supports" switches supports to
    *Painted*, so only the painted areas get supports. *Clear* removes the
    paint of the selected model.
+7. **Plates**: the numbers on the left are the plates of the project. Tap the
+   plate-with-plus button for a new plate, the bin to remove the open one. A
+   model's *Move* panel has *Plate* buttons to send it to another plate. Each
+   plate is sliced, previewed, saved and sent on its own (files end in
+   `_plate2` and so on).
 
-Not yet: several plates in one project. Share and "Add to home screen"
+Share and "Add to home screen"
 as an app need HTTPS; over plain http use Download or Save to Prints.
 
 ## 5. Connect the printer (once per slicer)

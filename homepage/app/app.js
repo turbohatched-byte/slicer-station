@@ -136,7 +136,8 @@ async function loadHome() {
   for (const p of data.projects) {
     const el = document.createElement("div");
     el.className = "proj";
-    const est = p.slice ? `${fmtTime(p.slice.time)} · ${p.slice.grams} g` : `${p.objects} model${p.objects === 1 ? "" : "s"}`;
+    let est = p.slice ? `${fmtTime(p.slice.time)} · ${p.slice.grams} g` : `${p.objects} model${p.objects === 1 ? "" : "s"}`;
+    if (p.plates > 1) est = `${p.plates} plates · ${est}`;
     el.innerHTML = `<div class="thumb"><svg viewBox="0 0 24 24" style="width:40px;height:40px"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/></svg></div>
       <div class="info"><div class="name">${esc(p.name)}</div><div class="meta">${esc(est)} · ${ago(p.updated)}</div></div>
       <button class="icon-btn more" aria-label="Project menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>`;
@@ -337,12 +338,92 @@ async function openProject(id) {
   buildBed();
   resize();
   await syncModels();
-  const unplaced = project.objects.filter((o) => !o.position).map((o) => o.id);
+  const unplaced = plateObjects().filter((o) => !o.position).map((o) => o.id);
   if (unplaced.length) placeNew(unplaced);
   resetView();
   updateSettingsLine();
   updateStatus();
-  if (project.job && ["waiting", "slicing"].includes(project.job.state)) watchSlice();
+  if (project.job && ["waiting", "slicing"].includes(project.job.state)) watchSlice(project.job.plate || 0);
+}
+
+// ---- plates: the editor shows one plate at a time; each plate is sliced on its own
+const curPlate = () => (project && project.plate) || 0;
+const plateObjects = () => project.objects.filter((o) => (o.plate || 0) === curPlate());
+function unslice(plate = curPlate()) {
+  if (project.slices) delete project.slices[plate];
+  if (plate === curPlate()) project.slice = null;
+}
+function renderPlates() {
+  const box = $("plates");
+  if (!project) return;
+  const n = project.plates || 1;
+  box.innerHTML = "";
+  box.classList.toggle("hidden", n === 1 && view === "preview");
+  box.classList.toggle("right", view === "preview");   // the colour key sits on the left there
+  const tool = (html, label, fn, cls = "") => {
+    const b = document.createElement("button");
+    b.className = "tool " + cls;
+    b.innerHTML = html;
+    b.setAttribute("aria-label", label);
+    b.title = label;
+    b.onclick = fn;
+    box.appendChild(b);
+  };
+  for (let i = 0; i < n; i++) {
+    const done = project.slices && project.slices[i] ? '<i class="done"></i>' : "";
+    tool(`${i + 1}${done}`, `Plate ${i + 1}`, () => switchPlate(i), i === curPlate() ? "on" : "");
+  }
+  if (view !== "plate") return;
+  if (n < 20) tool('<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 9v6M9 12h6"/></svg>', "Add a plate", addPlate);
+  if (n > 1) tool('<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>', "Remove this plate", removePlate, "trash");
+}
+async function switchPlate(k) {
+  if (!project || k === curPlate()) return;
+  if (mode === "paint") await savePaintNow();
+  select(null);
+  project.plate = k;
+  project.slice = (project.slices && project.slices[k]) || null;
+  await syncModels();
+  const unplaced = plateObjects().filter((o) => !o.position).map((o) => o.id);
+  if (unplaced.length) placeNew(unplaced); else save();
+  resetView();
+  updateStatus();
+  if (view === "preview") loadPreview();
+}
+function addPlate() {
+  project.plates = (project.plates || 1) + 1;
+  switchPlate(project.plates - 1);
+  toast(`Plate ${project.plates} added. Add models with +, or move one here from its Move panel.`, false, 4000);
+}
+async function removePlate() {
+  const k = curPlate(), n = plateObjects().length;
+  if (!confirm(`Remove Plate ${k + 1}${n ? ` and its ${n} model${n === 1 ? "" : "s"}` : ""}?`)) return;
+  select(null);
+  for (const o of plateObjects()) paintData.delete(o.id);
+  project.objects = project.objects.filter((o) => (o.plate || 0) !== k)
+    .map((o) => ((o.plate || 0) > k ? { ...o, plate: o.plate - 1 } : o));
+  project.plates -= 1;
+  project.slices = {};             // plates were renumbered: the server drops all slices too
+  project.plate = -1;              // force switchPlate to redraw
+  await switchPlate(Math.max(0, k - 1));
+}
+async function moveToPlate(id, k) {
+  const o = objById(id);
+  if (!o || (o.plate || 0) === k) return;
+  if (mode === "paint") await savePaintNow();
+  if (k >= (project.plates || 1)) project.plates = k + 1;
+  select(null);
+  unslice();
+  unslice(k);
+  o.plate = k;
+  o.position = null;               // it finds a free spot when that plate is opened
+  const m = models.get(id);
+  if (m) { modelGroup.remove(m); models.delete(id); }
+  checkBounds();
+  updateStatus();
+  save();
+  requestRender();
+  toast(`Moved to Plate ${k + 1}`);
 }
 
 function clearModels() {
@@ -353,9 +434,9 @@ function clearModels() {
 
 const meshCache = new Map();
 async function syncModels() {
-  const want = new Set(project.objects.map((o) => o.id));
+  const want = new Set(plateObjects().map((o) => o.id));
   for (const [id, m] of models) if (!want.has(id)) { modelGroup.remove(m); models.delete(id); }
-  for (const o of project.objects) {
+  for (const o of plateObjects()) {
     let mesh = models.get(o.id);
     if (!mesh) {
       let geom = meshCache.get(project.id + o.mesh);
@@ -410,7 +491,7 @@ function writeBack(id) {
 
 function changed(ids) {
   for (const id of ids) writeBack(id);
-  project.slice = null;
+  unslice();
   checkBounds();
   updateStatus();
   save();
@@ -421,17 +502,22 @@ const save = debounce(async () => {
   if (!project) return;
   const p = project;
   try {
-    const res = await api(`projects/${p.id}`, { method: "PUT", json: {
-      objects: p.objects.map(({ id, position, quaternion, scale, slot, name, copy_of }) => ({ id, position, quaternion, scale, slot, name, copy_of })),
-      settings: p.settings } });
+    const res = await api(`projects/${p.id}`, { method: "PUT", json: savePayload(p) });
     if (project && project.id === p.id) {
       for (const o of project.objects) delete o.copy_of;
-      project.slice = res.slice;
+      project.slices = res.slices || {};
+      project.slice = project.slices[curPlate()] || null;
+      updateStatus();
     }
     saveThumb();
   } catch (e) { toast(e.message, true); }
 }, 600);
 function saveNow() { save.flush && project && save.flush(); }
+function savePayload(p) {
+  return {
+    objects: p.objects.map(({ id, position, quaternion, scale, slot, name, copy_of, plate }) => ({ id, position, quaternion, scale, slot, name, copy_of, plate: plate || 0 })),
+    settings: p.settings, plates: p.plates || 1, plate: p.plate || 0 };
+}
 
 const saveThumb = debounce(async () => {
   if (!project || !project.objects.length) return;
@@ -459,13 +545,15 @@ function checkBounds() {
 }
 
 function updateStatus() {
+  renderPlates();
   const st = $("plateStatus");
   const bad = [...models.values()].filter((m) => m.userData.out).length;
   st.classList.toggle("warn", bad > 0);
-  if (!project.objects.length) st.textContent = "Add a model to start.";
+  const count = plateObjects().length;
+  if (!count) st.textContent = project.objects.length ? "This plate is empty. Add a model with +." : "Add a model to start.";
   else if (bad) st.textContent = `${bad} model${bad === 1 ? " is" : "s are"} off the plate (shown in red).`;
   else if (project.slice) st.textContent = `Sliced · ${fmtTime(project.slice.summary.time)} · ${project.slice.summary.grams} g`;
-  else st.textContent = `${project.objects.length} model${project.objects.length === 1 ? "" : "s"} on the plate`;
+  else st.textContent = `${count} model${count === 1 ? "" : "s"} on the plate`;
 }
 
 // ---- placing and arranging
@@ -575,6 +663,16 @@ function fillPanel() {
     b.onclick = () => { o.slot = i; paintModel(o.id); changed([o.id]); fillPanel(); };
     slots.appendChild(b);
   });
+  const plates = $("objPlates");
+  plates.innerHTML = "";
+  const n = project.plates || 1;
+  for (let i = 0; i <= Math.min(n, 19); i++) {
+    const b = document.createElement("button");
+    b.className = "slot-chip" + ((o.plate || 0) === i ? " on" : "");
+    b.textContent = i < n ? String(i + 1) : "+ New";
+    b.onclick = () => moveToPlate(o.id, i);
+    plates.appendChild(b);
+  }
   setMode(mode);
 }
 function setMode(m) {
@@ -966,7 +1064,7 @@ async function savePaint(id) {
   try {
     const r = await api(`projects/${project.id}/paint/${id}`, { method: "PUT", json: body });
     o.painted = r.painted;
-    project.slice = null;
+    unslice(o.plate || 0);
     updateStatus();
   } catch (e) { d.dirty = true; toast(e.message, true); }
 }
@@ -1140,6 +1238,7 @@ $("processRow").addEventListener("click", () => pick("process", project.settings
 
 async function settingsChanged(resolveAgain) {
   project.slice = null;
+  project.slices = {};
   updateSettingsLine();
   for (const id of models.keys()) paintModel(id);
   if (selected) fillPanel();
@@ -1243,7 +1342,7 @@ function pick(kind, current, done) {
 
 // ---------------------------------------------------------------- slicing
 async function slice() {
-  if (!project.objects.length) return toast("Add a model first.", true);
+  if (!plateObjects().length) return toast("Add a model to this plate first.", true);
   if (checkBounds()) { updateStatus(); return toast("Move the red models onto the plate first.", true); }
   select(null);
   save.flush();
@@ -1256,8 +1355,8 @@ async function slice() {
   $("sliceTime").textContent = "";
   openSheet("sliceOverlay");
   try {
-    await api(`projects/${project.id}/slice`, { method: "POST", json: { thumbnail } });
-    await watchSlice();
+    await api(`projects/${project.id}/slice`, { method: "POST", json: { thumbnail, plate: curPlate() } });
+    await watchSlice(curPlate());
   } catch (e) {
     closeSheet("sliceOverlay");
     toast(e.message, true, 8000);
@@ -1265,20 +1364,21 @@ async function slice() {
 }
 async function waitForSave() {
   // Make sure the server has the latest positions before slicing.
-  await api(`projects/${project.id}`, { method: "PUT", json: {
-    objects: project.objects.map(({ id, position, quaternion, scale, slot, name, copy_of }) => ({ id, position, quaternion, scale, slot, name, copy_of })),
-    settings: project.settings } });
+  await api(`projects/${project.id}`, { method: "PUT", json: savePayload(project) });
   for (const o of project.objects) delete o.copy_of;
 }
-async function watchSlice() {
+async function watchSlice(plate) {
   openSheet("sliceOverlay");
   const pid = project.id;
   for (;;) {
-    const job = await api(`projects/${pid}/slice`);
+    const job = await api(`projects/${pid}/slice?plate=${plate}`);
     if (!project || project.id !== pid) return closeSheet("sliceOverlay");
     if (job.state === "done") {
       closeSheet("sliceOverlay");
-      project.slice = { summary: job.summary, warnings: job.warnings || [], at: Date.now() };
+      project.slices = project.slices || {};
+      project.slices[plate] = { summary: job.summary, warnings: job.warnings || [], at: Date.now() };
+      if (curPlate() !== plate) await switchPlate(plate);
+      project.slice = project.slices[plate];
       updateStatus();
       saveThumb();
       location.hash = `#p/${pid}/preview`;
@@ -1308,6 +1408,7 @@ function setView(v) {
   modelGroup.visible = v === "plate";
   previewGroup.visible = v === "preview";
   if (v === "preview") { select(null); loadPreview(); }
+  renderPlates();
   requestRender();
 }
 $("tabPlate").addEventListener("click", () => (location.hash = `#p/${project.id}`));
@@ -1321,13 +1422,16 @@ async function loadPreview() {
   document.querySelector(".preview-panel").classList.toggle("hidden", !has);
   $("legend").classList.toggle("hidden", !has);
   if (!has) { previewGroup.clear(); preview = null; requestRender(); return; }
-  if (preview && preview.pid === project.id && preview.at === project.slice.at) return;
+  if (preview && preview.pid === project.id && preview.plate === curPlate() && preview.at === project.slice.at) return;
   previewGroup.clear();
   showStats();
   try {
-    const buf = await (await api(`projects/${project.id}/preview`, { raw: true })).arrayBuffer();
+    const plate = curPlate();
+    const buf = await (await api(`projects/${project.id}/preview?plate=${plate}`, { raw: true })).arrayBuffer();
+    if (plate !== curPlate()) return;
     preview = parsePreview(buf);
     preview.pid = project.id;
+    preview.plate = plate;
     preview.at = project.slice.at;
     buildPreview();
   } catch (e) {
@@ -1442,7 +1546,7 @@ function showStats() {
 }
 
 async function gcodeBlob() {
-  const res = await api(`projects/${project.id}/gcode`, { raw: true });
+  const res = await api(`projects/${project.id}/gcode?plate=${curPlate()}`, { raw: true });
   const cd = res.headers.get("Content-Disposition") || "";
   const name = (cd.match(/filename="([^"]+)"/) || [])[1] || "print.gcode";
   return { blob: await res.blob(), name };
@@ -1459,7 +1563,7 @@ $("downloadBtn").addEventListener("click", async () => {
   } catch (e) { toast(e.message, true); }
 });
 $("savePrintsBtn").addEventListener("click", async () => {
-  try { const r = await api(`projects/${project.id}/save-to-prints`, { method: "POST" }); toast(`Saved to Prints as ${r.saved}`); }
+  try { const r = await api(`projects/${project.id}/save-to-prints?plate=${curPlate()}`, { method: "POST" }); toast(`Saved to Prints as ${r.saved}`); }
   catch (e) { toast(e.message, true); }
 });
 if (navigator.canShare && window.isSecureContext) {
@@ -1688,7 +1792,7 @@ async function sendToPrinter(start) {
   $("sendBar").style.width = "0%";
   $("sendMsg").textContent = "Connecting to the printer…";
   try {
-    await api(`projects/${project.id}/print`, { method: "POST", json: { start, level: sendOpts.level === "1", plate: sendOpts.plate, slot_map } });
+    await api(`projects/${project.id}/print?plate=${curPlate()}`, { method: "POST", json: { start, level: sendOpts.level === "1", plate: sendOpts.plate, slot_map } });
   } catch (e) { setSendBusy(false); $("sendMsg").textContent = e.message; return; }
   watchSend(start);
 }

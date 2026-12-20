@@ -88,6 +88,9 @@
     <button id="tabPreview">Preview</button>
   </div>
 
+  <!-- Plates (shown in both views) -->
+  <div class="plate-tools floating" id="plates"></div>
+
   <!-- Plate tools -->
   <div id="plateUI">
     <div class="side-tools floating">
@@ -124,6 +127,7 @@
           <button class="btn" id="centerBtn">Center</button>
         </div>
         <p class="hint">Drag the model with one finger. Use two fingers to turn and zoom the view.</p>
+        <div class="plate-row"><span>Plate</span><div class="slots" id="objPlates"></div></div>
       </div>
       <div class="mode-body hidden" data-for="rotate">
         <div class="rot-grid">

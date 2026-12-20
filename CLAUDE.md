@@ -106,6 +106,15 @@ a simple home page, so they can slice from any device and send prints to their
     `--load-filament-ids` with a 3MF. "Painted" supports = `tree(manual)`
     (only painted areas). Tested here with the CLI and Playwright, not yet on
     the user's iPad.
+  - Plates: `project.plates` (count), `project.plate` (open plate), each object
+    has `plate` (0-based), slices in `project.slices["N"]` (`project.slice` =
+    open plate's, derived in `norm_project`, which also migrates old projects).
+    Plate 1 output stays in `output/`, plate N in `output-N/`. Slice / preview /
+    gcode / save-to-prints / print take `?plate=N` (slice POST: json `plate`);
+    the print body's `plate` is the bed side A/B. A PUT drops only the slices
+    of plates whose objects changed (all of them for settings or removing a
+    plate). The editor shows one plate at a time (left strip: 1, 2, +, bin;
+    on the right in Preview); the Move panel can send a model to another plate.
 
 ## Known status / risks
 - Elegoo Slicer black screen: newer selkies uses labwc and reads
