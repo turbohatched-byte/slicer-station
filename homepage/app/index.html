@@ -174,7 +174,7 @@
         <button class="btn" id="savePrintsBtn">Save to Prints</button>
         <button class="btn hidden" id="shareBtn">Share</button>
       </div>
-      <button class="btn primary wide" id="sendBtn" disabled>Send to printer · coming next</button>
+      <button class="btn primary wide" id="sendBtn">Send to printer</button>
     </div>
     <div class="center-msg hidden" id="noSlice">
       <p>Not sliced yet.</p>
@@ -213,6 +213,49 @@
           <span class="seg mini" id="brimSeg"><button data-v="auto_brim">Auto</button><button data-v="no_brim">None</button><button data-v="outer_only">Outer</button></span></div>
       </div>
       <p class="hint" id="orcaVersion"></p>
+    </div>
+  </div>
+</div>
+
+<!-- ============ Send to printer ============ -->
+<div id="sendSheet" class="overlay hidden">
+  <div class="sheet tall">
+    <div class="sheet-head">
+      <h2>Send to printer</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="sheet-body">
+      <div class="printer-card">
+        <span class="pdot" id="prDot"></span>
+        <div class="pinfo"><div class="pname" id="prName">Printer</div><div class="muted small" id="prStatus">Checking…</div></div>
+        <button class="link" id="prEdit">Change</button>
+      </div>
+      <div id="prForm" class="hidden">
+        <label class="field">Printer IP address
+          <input type="text" id="prHost" inputmode="decimal" placeholder="10.0.0.225" autocomplete="off" autocapitalize="off"></label>
+        <label class="field">Access code <span class="muted">(only if your printer shows one)</span>
+          <input type="password" id="prCode" placeholder="Leave empty if none" autocomplete="off"></label>
+        <p class="hint">Find the IP on the printer's screen in its network settings. It stays on this server only.</p>
+        <button class="btn wide" id="prSave">Save and connect</button>
+      </div>
+
+      <div id="sendOptions">
+        <div id="trayBox" class="hidden">
+          <h3>CANVAS filaments</h3>
+          <p class="hint" style="margin-top:0">Pick which CANVAS slot feeds each filament.</p>
+          <div id="trayList"></div>
+        </div>
+        <h3>Options</h3>
+        <div class="switch-row"><span>Level the bed first</span>
+          <span class="seg mini" id="levelSeg"><button data-v="0" class="on">No</button><button data-v="1">Yes</button></span></div>
+        <div class="switch-row"><span>Build plate</span>
+          <span class="seg mini" id="plateSeg"><button data-v="A" class="on">Textured (A)</button><button data-v="B">Smooth (B)</button></span></div>
+        <div id="sendProgress" class="send-progress hidden"><div class="bar"><i id="sendBar"></i></div><p class="muted small" id="sendMsg"></p></div>
+        <div class="row-btns">
+          <button class="btn" id="uploadOnlyBtn">Upload only</button>
+          <button class="btn primary" id="startPrintBtn">Start print</button>
+        </div>
+      </div>
     </div>
   </div>
 </div>

@@ -36,6 +36,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
+import elegoo
 from opc import read_opc
 
 # ---- settings --------------------------------------------------------------
@@ -81,6 +82,8 @@ jobs = {}                        # project id -> job status dict
 catalog_lock = threading.Lock()
 catalog_cache = {"data": None}
 resolve_cache = {}
+print_jobs = {}                  # project id -> send-to-printer status dict
+printer_lock = threading.Lock()  # one conversation with the printer at a time
 
 
 def log(*args):
@@ -992,7 +995,8 @@ def slice_job(pid, job, thumb_png):
             with project_lock(pid):
                 project = load_project(pid)
                 project["slice"] = {"summary": summary, "warnings": warnings, "segments": nseg,
-                                    "at": time.time(), "file": download_name(project, g)}
+                                    "at": time.time(), "file": download_name(project, g),
+                                    "printer": project["settings"].get("printer", "")}
                 save_project(project)
             job.update(state="done", message="Done", summary=summary, warnings=warnings,
                        seconds=round(time.time() - job["sliced_at"], 1))
@@ -1001,6 +1005,80 @@ def slice_job(pid, job, thumb_png):
     except Exception as exc:
         log("slice failed", traceback.format_exc())
         job.update(state="error", message=str(exc) or "Slicing failed")
+
+
+# ---- send to printer (Elegoo Centauri Carbon 2) ------------------------------
+
+PRINTER_FILE = os.path.join(DATA, "printer.json")
+
+
+def printer_config():
+    try:
+        with open(PRINTER_FILE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"host": os.environ.get("PRINTER_HOST", "")}
+
+
+def save_printer_config(data):
+    cfg = printer_config()
+    if "host" in data:
+        host = str(data["host"]).strip().replace("http://", "").rstrip("/")
+        if host and not re.fullmatch(r"[A-Za-z0-9.\-]+(:\d+)?", host):
+            raise ValueError("That doesn't look like an IP address")
+        cfg["host"] = host
+    if "access_code" in data:
+        cfg["access_code"] = str(data["access_code"]).strip()[:64]
+    tmp = PRINTER_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, PRINTER_FILE)
+    return cfg
+
+
+def public_printer(cfg):
+    return {"host": cfg.get("host", ""), "has_code": bool(cfg.get("access_code"))}
+
+
+def start_print_job(pid, options):
+    project = load_project(pid)
+    src = os.path.join(pdir(pid), "output", "plate.gcode")
+    if not project.get("slice") or not os.path.exists(src):
+        raise ValueError("Slice the plate first")
+    printer = project.get("slice", {}).get("printer") or project["settings"].get("printer", "")
+    if "centauri carbon 2" not in printer.lower():
+        raise ValueError(f"This plate was sliced for {printer or 'another printer'}, not the Centauri Carbon 2. "
+                         "Pick the CC2 in Print settings and slice again.")
+    if print_jobs.get(pid, {}).get("state") == "sending":
+        raise ValueError("Already sending this plate")
+    name = re.sub(r"[^\w.\- ()]+", "_", project["slice"]["file"]).strip() or "print.gcode"
+    if not name.lower().endswith(".gcode"):
+        name += ".gcode"
+    job = {"state": "sending", "stage": "connect", "fraction": 0, "file": name,
+           "start": bool(options.get("start", True))}
+    print_jobs[pid] = job
+
+    def progress(stage, fraction):
+        job["stage"], job["fraction"] = stage, round(fraction, 3)
+
+    def run():
+        try:
+            with printer_lock:
+                elegoo.send(printer_config(), src, name,
+                            start=job["start"], level=bool(options.get("level")),
+                            plate=options.get("plate", "A"), timelapse=bool(options.get("timelapse")),
+                            slot_map=options.get("slot_map") or [], progress=progress)
+            job.update(state="done", stage="done", fraction=1)
+            log("print", "sent", name, "and started" if job["start"] else "(upload only)")
+        except elegoo.PrinterError as exc:
+            job.update(state="error", error=str(exc.args[0]))
+        except Exception as exc:
+            log("error", traceback.format_exc())
+            job.update(state="error", error=f"Something went wrong: {exc}")
+
+    threading.Thread(target=run, daemon=True).start()
+    return job
 
 
 def make_summary(stats, g, nlayers):
@@ -1135,6 +1213,22 @@ class Handler(BaseHTTPRequestHandler):
         if head == "resolve" and method == "POST":
             return self.send_json(200, resolve(self.json_body()))
 
+        if head == "printer":
+            sub = parts[1] if len(parts) > 1 else ""
+            if sub == "" and method == "GET":
+                return self.send_json(200, public_printer(printer_config()))
+            if sub == "" and method == "PUT":
+                return self.send_json(200, public_printer(save_printer_config(self.json_body())))
+            if sub == "status" and method == "GET":
+                if not printer_lock.acquire(timeout=1):
+                    return self.send_json(200, {"text": "Sending…", "busy": True, "trays": [], "sending": True})
+                try:
+                    return self.send_json(200, elegoo.status(printer_config()))
+                except elegoo.PrinterError as exc:
+                    return self.send_json(200, {"error": str(exc.args[0])})
+                finally:
+                    printer_lock.release()
+
         if head == "projects":
             if len(parts) == 1:
                 if method == "GET":
@@ -1249,6 +1343,10 @@ class Handler(BaseHTTPRequestHandler):
                 if job.get("state") == "slicing" and job.get("sliced_at"):
                     job["elapsed"] = round(time.time() - job["sliced_at"], 1)
                 return self.send_json(200, job)
+            if sub == "print":
+                if method == "POST":
+                    return self.send_json(200, start_print_job(pid, self.json_body()))
+                return self.send_json(200, print_jobs.get(pid) or {"state": "none"})
             if sub == "preview" and method == "GET":
                 return self.send_file(os.path.join(base, "output", "preview.bin"), "application/octet-stream")
             if sub == "gcode" and method == "GET":
@@ -1284,7 +1382,7 @@ class Handler(BaseHTTPRequestHandler):
         self.route("PUT")
 
     def log_message(self, fmt, *args):
-        if "/slice" in self.path and self.command == "GET":
+        if self.command == "GET" and ("/slice" in self.path or "/print" in self.path or "printer/status" in self.path):
             return  # status polling would flood the log
         log(self.address_string(), fmt % args)
 

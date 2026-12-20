@@ -72,8 +72,17 @@ a simple home page, so they can slice from any device and send prints to their
     Preview data is a binary "SSPV" file built from the G-code by the server.
   - Tested here with Docker + Playwright (Pixel 7): CC2, Bambu X1C, Prusa
     CORE One, Creality K1C slices; CC2 cube 11m25s vs real 11m33s.
-  - Not tested on the real server or a real phone yet. Next: Send to printer
-    (Elegoo Link/MQTT for the CC2).
+  - Deployed and working on the server (2026-12-20, from the user's iPad).
+    iOS greys out .stl with an `accept` filter, so the file inputs have none.
+  - Send to printer: `app/elegoo.py`, copied from Elegoo's open-source
+    elegoo-link (src/lan/adapters/elegoo_fdm_cc2): GET /system/info (sn),
+    PUT /upload in 1 MB chunks (Content-Range, X-File-Name, X-File-MD5,
+    X-Token), MQTT :1883 user `elegoo` / access code (default 123456),
+    register on elegoo/<sn>/api_register, methods 1002 status, 2005 CANVAS,
+    1020 start print (slot_map t/canvas_id/tray_id, print_layout A=textured
+    PEI, B=smooth PC). Printer IP/code saved in data/app/printer.json (0600).
+    User's CC2 is at 10.0.0.225. Tested only against a fake printer here
+    (scratch fake broker), NOT yet against the real CC2.
 
 ## Known status / risks
 - Elegoo Slicer black screen: newer selkies uses labwc and reads

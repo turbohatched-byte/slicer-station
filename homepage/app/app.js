@@ -1196,6 +1196,155 @@ if (navigator.canShare && window.isSecureContext) {
   });
 }
 
+// ---------------------------------------------------------------- send to printer
+let printerCfg = null, printerState = null, statusTimer = null, sendTimer = null;
+const sendOpts = { level: "0", plate: "A" };
+const trayChoice = {};   // filament index -> "canvas:tray"
+
+function segPick(id, key) {
+  $(id).querySelectorAll("button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.v === sendOpts[key]);
+    b.onclick = () => { sendOpts[key] = b.dataset.v; localStorage.setItem("slicerStationSend", JSON.stringify(sendOpts)); segPick(id, key); };
+  });
+}
+try { Object.assign(sendOpts, JSON.parse(localStorage.getItem("slicerStationSend") || "{}")); } catch (e) {}
+
+$("sendBtn").addEventListener("click", async () => {
+  if (!project || !project.slice) return toast("Slice the plate first", true);
+  if (!/centauri carbon 2/i.test(project.settings.printer || ""))
+    return toast("Send to printer works with the Centauri Carbon 2. Pick it in Print settings and slice again.", true, 6000);
+  openSheet("sendSheet");
+  segPick("levelSeg", "level");
+  segPick("plateSeg", "plate");
+  $("sendProgress").classList.add("hidden");
+  setSendBusy(false);
+  try { printerCfg = await api("printer"); } catch (e) { return toast(e.message, true); }
+  $("prHost").value = printerCfg.host || "";
+  $("prCode").value = "";
+  $("prCode").placeholder = printerCfg.has_code ? "Saved (type to change)" : "Leave empty if none";
+  showPrinterForm(!printerCfg.host);
+  if (printerCfg.host) refreshPrinter();
+});
+$("prEdit").addEventListener("click", () => showPrinterForm($("prForm").classList.contains("hidden")));
+function showPrinterForm(show) {
+  $("prForm").classList.toggle("hidden", !show);
+  if (!printerCfg || !printerCfg.host) {
+    $("prName").textContent = "No printer yet";
+    $("prStatus").textContent = "Add its IP address below";
+    $("prDot").className = "pdot";
+  }
+}
+$("prSave").addEventListener("click", async () => {
+  const body = { host: $("prHost").value.trim() };
+  if ($("prCode").value.trim() || !printerCfg.has_code) body.access_code = $("prCode").value.trim();
+  try {
+    printerCfg = await api("printer", { method: "PUT", json: body });
+    showPrinterForm(false);
+    refreshPrinter();
+  } catch (e) { toast(e.message, true); }
+});
+
+async function refreshPrinter() {
+  clearTimeout(statusTimer);
+  if ($("sendSheet").classList.contains("hidden")) return;
+  $("prStatus").textContent = printerState ? $("prStatus").textContent : "Connecting…";
+  let st;
+  try { st = await api("printer/status"); } catch (e) { st = { error: e.message }; }
+  if ($("sendSheet").classList.contains("hidden")) return;
+  printerState = st;
+  const dot = $("prDot");
+  if (st.error) {
+    $("prName").textContent = printerCfg.host;
+    $("prStatus").textContent = st.error;
+    dot.className = "pdot bad";
+  } else {
+    $("prName").textContent = st.name || "Printer";
+    let text = st.text || "";
+    if (st.busy && st.progress != null && st.state === 2) text += ` · ${st.progress}%`;
+    if (st.busy && st.remaining) text += ` · ${fmtTime(st.remaining)} left`;
+    $("prStatus").textContent = text;
+    dot.className = "pdot " + (st.busy ? "busy" : "ok");
+    fillTrays(st.trays || []);
+  }
+  statusTimer = setTimeout(refreshPrinter, 8000);
+}
+
+function fillTrays(trays) {
+  const fils = project.settings.filaments || [];
+  const used = new Set(((project.slice && project.slice.summary.filaments) || []).filter((f) => f.grams > 0).map((f) => f.slot - 1));
+  const show = trays.length > 0;
+  $("trayBox").classList.toggle("hidden", !show);
+  if (!show) return;
+  const list = $("trayList");
+  if (list.dataset.key === JSON.stringify([trays, fils])) return;   // keep the user's picks while polling
+  list.dataset.key = JSON.stringify([trays, fils]);
+  list.innerHTML = "";
+  fils.forEach((f, i) => {
+    if (used.size && !used.has(i)) return;
+    const row = document.createElement("div");
+    row.className = "tray-row";
+    const opts = trays.map((t) => {
+      const v = `${t.canvas}:${t.tray}`;
+      const label = `Slot ${t.tray + 1}${t.canvas ? ` (unit ${t.canvas + 1})` : ""} · ${[t.brand, t.type || t.name].filter(Boolean).join(" ") || "empty"}`;
+      return `<option value="${v}">${esc(label)}</option>`;
+    }).join("");
+    row.innerHTML = `<span class="sw" style="background:${esc(f.color || "#888")}"></span><span class="lbl">Filament ${i + 1}</span><select>${opts}</select>`;
+    const sel = row.querySelector("select");
+    sel.dataset.t = i;
+    const def = trays[Math.min(i, trays.length - 1)];
+    sel.value = trayChoice[i] || `${def.canvas}:${def.tray}`;
+    if (!sel.value) sel.value = `${def.canvas}:${def.tray}`;
+    trayChoice[i] = sel.value;
+    sel.onchange = () => { trayChoice[i] = sel.value; };
+    list.appendChild(row);
+  });
+}
+
+function setSendBusy(busy) {
+  $("startPrintBtn").disabled = busy;
+  $("uploadOnlyBtn").disabled = busy;
+}
+async function sendToPrinter(start) {
+  if (!printerCfg || !printerCfg.host) { showPrinterForm(true); return toast("Add your printer's IP address first", true); }
+  const hasTrays = printerState && !printerState.error && (printerState.trays || []).length;
+  const slot_map = hasTrays ? [...$("trayList").querySelectorAll("select")].map((sel) => {
+    const [canvas, tray] = sel.value.split(":").map(Number);
+    return { t: Number(sel.dataset.t), canvas, tray };
+  }) : [];
+  setSendBusy(true);
+  $("sendProgress").classList.remove("hidden");
+  $("sendBar").style.width = "0%";
+  $("sendMsg").textContent = "Connecting to the printer…";
+  try {
+    await api(`projects/${project.id}/print`, { method: "POST", json: { start, level: sendOpts.level === "1", plate: sendOpts.plate, slot_map } });
+  } catch (e) { setSendBusy(false); $("sendMsg").textContent = e.message; return; }
+  watchSend(start);
+}
+async function watchSend(start) {
+  clearTimeout(sendTimer);
+  let job;
+  try { job = await api(`projects/${project.id}/print`); } catch (e) { sendTimer = setTimeout(() => watchSend(start), 1500); return; }
+  if (job.state === "sending") {
+    const pct = Math.round((job.fraction || 0) * 100);
+    $("sendBar").style.width = (job.stage === "upload" ? pct : job.stage === "start" ? 100 : 2) + "%";
+    $("sendMsg").textContent = job.stage === "upload" ? `Uploading… ${pct}%` : job.stage === "start" ? "Starting the print…" : "Connecting to the printer…";
+    sendTimer = setTimeout(() => watchSend(start), 700);
+    return;
+  }
+  setSendBusy(false);
+  if (job.state === "done") {
+    $("sendBar").style.width = "100%";
+    $("sendMsg").textContent = start ? `Printing ${job.file}` : `Uploaded ${job.file} to the printer`;
+    toast(start ? "Print started" : "Uploaded to the printer");
+    refreshPrinter();
+  } else if (job.state === "error") {
+    $("sendMsg").textContent = job.error;
+    toast(job.error, true, 6000);
+  }
+}
+$("startPrintBtn").addEventListener("click", () => sendToPrinter(true));
+$("uploadOnlyBtn").addEventListener("click", () => sendToPrinter(false));
+
 // ---------------------------------------------------------------- start
 window.addEventListener("pagehide", saveNow);
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });

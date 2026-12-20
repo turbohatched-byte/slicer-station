@@ -87,8 +87,14 @@ log in with your `.env` user and password. It works like a phone slicer:
    layers, print time and grams. **Download**, **Save to Prints** (puts the
    G-code in `prints/`), or **Share**.
 
-Not in this first version: painting supports/seams, several plates, and
-sending straight to the printer (coming next). Share and "Add to home screen"
+5. **Send to printer** (Centauri Carbon 2): the first time, enter the printer's
+   IP address (and its access code, only if it shows one). Pick which CANVAS
+   slot feeds each filament, whether to level the bed and which plate side
+   (Textured A / Smooth B), then **Start print** or **Upload only**. The status
+   line shows what the printer is doing. Plates sliced for another printer are
+   refused.
+
+Not in this first version: painting supports/seams and several plates. Share and "Add to home screen"
 as an app need HTTPS; over plain http use Download or Save to Prints.
 
 ## 5. Connect the printer (once per slicer)
