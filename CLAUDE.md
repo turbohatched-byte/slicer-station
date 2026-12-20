@@ -26,7 +26,7 @@ a simple home page, so they can slice from any device and send prints to their
   over SSH.
 
 ## What's here
-- `docker-compose.yml`: three services
+- `docker-compose.yml`: services (plus uploader, launcher and app below)
   - `homepage` (nginx) → http://10.0.0.125:8090
   - `orcaslicer` (lscr.io/linuxserver/orcaslicer) → https://10.0.0.125:3001
   - `elegooslicer` (built locally) → https://10.0.0.125:3011
@@ -56,6 +56,24 @@ a simple home page, so they can slice from any device and send prints to their
   `FILE_MANAGER_PATH=/config/prints` makes the Selkies sidebar **Files**
   upload/download use it, from any device. `NO_GAMEPAD=true` disables the
   gamepad interposer (likely the LD_PRELOAD that crashed Elegoo Slicer).
+
+- **Phone slicer app** (like Pocket Knife), branch `app-v1`:
+  - `app/server.py` (stdlib Python, port 8002) runs in the `app` service, which
+    uses the orcaslicer image with entrypoint `/lsiopy/bin/python3 /app/server.py`
+    and slices headless with `/opt/orcaslicer/AppRun` (CLI). nginx proxies
+    `/api/app/` to it. Data in `data/app/` (orca datadir, projects, cache).
+  - `app/opc.py` reads OrcaSlicer's `.opc` profile packs (cereal binary) to
+    know which process/filament presets suit which printer.
+  - CLI quirks: user presets must be in `<datadir>/user/default/...` with
+    `version`, `from:"User"`, `inherits`; .opc packs copied to
+    `<datadir>/system/`; the CLI ignores filament colours and writes no
+    thumbnail, so `finish_gcode` adds both (thumbnail rendered by the phone).
+  - Front end: `homepage/app/` (three.js 0.187 vendored, no build step).
+    Preview data is a binary "SSPV" file built from the G-code by the server.
+  - Tested here with Docker + Playwright (Pixel 7): CC2, Bambu X1C, Prusa
+    CORE One, Creality K1C slices; CC2 cube 11m25s vs real 11m33s.
+  - Not tested on the real server or a real phone yet. Next: Send to printer
+    (Elegoo Link/MQTT for the CC2).
 
 ## Known status / risks
 - Elegoo Slicer black screen: newer selkies uses labwc and reads

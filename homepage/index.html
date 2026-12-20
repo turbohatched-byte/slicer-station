@@ -37,6 +37,7 @@
   .card.orca { --accent: var(--orca); }
   .card.elegoo { --accent: var(--elegoo); }
   .card.upload { --accent: #6aa9ff; }
+  .card.app { --accent: #f2a33a; }
   .card h2 { margin: 6px 0 6px; font-size: 24px; }
   .card p { margin: 0 0 18px; color: var(--muted); font-size: 15px; }
   .tag { font: 600 11px/1 ui-monospace, Menlo, monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
@@ -65,6 +66,12 @@
   </header>
 
   <div class="cards">
+    <a class="card app" href="app/">
+      <div class="tag">Made for phones</div>
+      <h2>Slicer app</h2>
+      <p>Open a model, place it on the plate, pick printer and filaments, slice and preview layer by layer. The server does the slicing.</p>
+      <span class="open">Open the app →</span>
+    </a>
     <a class="card elegoo" id="elegoo" href="#">
       <div class="tag">Recommended for CC2</div>
       <h2>Elegoo Slicer</h2>

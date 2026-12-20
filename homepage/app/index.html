@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111315">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Slicer">
+<title>Slicer · Slicer Station</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="../icon.svg">
+<link rel="apple-touch-icon" href="../icon.png">
+<link rel="stylesheet" href="app.css">
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+
+<!-- ============ Login ============ -->
+<section id="login" class="screen center hidden">
+  <form class="card narrow" id="loginForm">
+    <div class="eyebrow">Slicer Station</div>
+    <h1>Log in</h1>
+    <p class="muted">Use the same user name and password as the slicers.</p>
+    <label for="u">User name</label>
+    <input id="u" type="text" autocomplete="username" autocapitalize="off" required>
+    <label for="p">Password</label>
+    <input id="p" type="password" autocomplete="current-password" required>
+    <button class="btn primary wide" type="submit">Log in</button>
+    <p class="error" id="loginMsg"></p>
+  </form>
+</section>
+
+<!-- ============ Home: projects ============ -->
+<section id="home" class="screen hidden">
+  <header class="topbar">
+    <a class="icon-btn" href="../" title="Slicer Station home" aria-label="Slicer Station home">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </a>
+    <div class="title">
+      <div class="eyebrow">Slicer Station</div>
+      <h1>Projects</h1>
+    </div>
+    <button class="icon-btn" id="menuBtn" aria-label="More">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+    </button>
+  </header>
+  <main class="home-main">
+    <label class="open-card" id="openCard">
+      <input type="file" id="openFile" accept=".stl,.3mf,.obj,.step,.stp,.amf,.zip" hidden>
+      <span class="plus">+</span>
+      <span><b>Open a model</b><br><span class="muted">STL, 3MF, OBJ, STEP or ZIP</span></span>
+    </label>
+    <div id="uploadBox" class="upload hidden">
+      <div class="row"><span id="uploadName">Uploading…</span><span id="uploadPct"></span></div>
+      <div class="bar"><i id="uploadBar"></i></div>
+    </div>
+    <div class="grid" id="projectGrid"></div>
+    <p class="muted empty hidden" id="noProjects">No projects yet. Open a model to start.</p>
+  </main>
+</section>
+
+<!-- ============ Plate & Preview (share one 3D view) ============ -->
+<section id="work" class="screen hidden">
+  <div id="viewport"></div>
+
+  <header class="topbar floating">
+    <button class="icon-btn" id="backBtn" aria-label="Back">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <button class="title as-btn" id="projectTitle"><span id="projectName">Project</span>
+      <small id="settingsLine" class="muted"></small></button>
+    <button class="icon-btn" id="settingsBtn" aria-label="Print settings">
+      <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+    </button>
+  </header>
+
+  <div class="tabs floating" role="tablist">
+    <button id="tabPlate" class="on">Plate</button>
+    <button id="tabPreview">Preview</button>
+  </div>
+
+  <!-- Plate tools -->
+  <div id="plateUI">
+    <div class="side-tools floating">
+      <label class="tool" title="Add model" aria-label="Add model">
+        <input type="file" id="addFile" accept=".stl,.3mf,.obj,.step,.stp,.amf,.zip" hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+      </label>
+      <button class="tool" id="arrangeBtn" title="Arrange" aria-label="Arrange all">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
+      </button>
+      <button class="tool" id="viewBtn" title="Reset view" aria-label="Reset view">
+        <svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+      </button>
+    </div>
+
+    <div id="objectPanel" class="sheet small hidden">
+      <div class="sheet-head">
+        <input id="objName" class="plain" aria-label="Model name">
+        <button class="icon-btn" id="deselectBtn" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="seg" id="modeSeg">
+        <button data-mode="move" class="on">Move</button>
+        <button data-mode="rotate">Rotate</button>
+        <button data-mode="scale">Scale</button>
+        <button data-mode="color">Filament</button>
+      </div>
+      <div class="mode-body" data-for="move">
+        <div class="fields">
+          <label>X <input type="number" id="posX" step="1" inputmode="decimal"></label>
+          <label>Y <input type="number" id="posY" step="1" inputmode="decimal"></label>
+          <button class="btn" id="centerBtn">Center</button>
+        </div>
+        <p class="hint">Drag the model with one finger. Use two fingers to turn and zoom the view.</p>
+      </div>
+      <div class="mode-body hidden" data-for="rotate">
+        <div class="rot-grid">
+          <span>Z</span><button class="btn" data-rot="z,-15">↺ 15°</button><button class="btn" data-rot="z,15">↻ 15°</button><button class="btn" data-rot="z,90">90°</button>
+          <span>X</span><button class="btn" data-rot="x,-90">↺ 90°</button><button class="btn" data-rot="x,90">↻ 90°</button><span></span>
+          <span>Y</span><button class="btn" data-rot="y,-90">↺ 90°</button><button class="btn" data-rot="y,90">↻ 90°</button><span></span>
+        </div>
+        <div class="row-btns">
+          <button class="btn primary" id="layFlatBtn">Lay on face</button>
+          <button class="btn" id="resetRotBtn">Reset</button>
+        </div>
+        <p class="hint" id="layFlatHint">Tap “Lay on face”, then tap the face that should touch the bed.</p>
+      </div>
+      <div class="mode-body hidden" data-for="scale">
+        <div class="fields">
+          <label>Size % <input type="number" id="scalePct" min="1" max="2000" step="5" inputmode="decimal"></label>
+          <button class="btn" data-scale="0.9">−10%</button>
+          <button class="btn" data-scale="1.1">+10%</button>
+          <button class="btn" data-scale="reset">100%</button>
+        </div>
+        <p class="hint" id="sizeLine"></p>
+      </div>
+      <div class="mode-body hidden" data-for="color">
+        <div class="slots" id="objSlots"></div>
+        <p class="hint">Choose which filament prints this model. Add filaments in print settings.</p>
+      </div>
+      <div class="row-btns end">
+        <button class="btn" id="dupBtn">Duplicate</button>
+        <button class="btn danger" id="delBtn">Delete</button>
+      </div>
+    </div>
+
+    <div class="bottom-bar floating" id="plateBar">
+      <div class="status" id="plateStatus"></div>
+      <button class="btn primary big" id="sliceBtn">Slice</button>
+    </div>
+  </div>
+
+  <!-- Preview tools -->
+  <div id="previewUI" class="hidden">
+    <div class="legend floating" id="legend"></div>
+    <div class="preview-panel floating">
+      <div class="layer-row">
+        <button class="icon-btn" id="layerDown" aria-label="Layer down"><svg viewBox="0 0 24 24"><path d="M6 12h12"/></svg></button>
+        <input type="range" id="layerSlider" min="1" max="1" value="1" aria-label="Layer">
+        <button class="icon-btn" id="layerUp" aria-label="Layer up"><svg viewBox="0 0 24 24"><path d="M6 12h12M12 6v12"/></svg></button>
+      </div>
+      <div class="layer-info"><span id="layerLabel">Layer –</span>
+        <span class="seg mini" id="colorMode"><button data-cm="feature" class="on">Type</button><button data-cm="tool">Filament</button></span></div>
+      <div class="stats" id="stats"></div>
+      <div class="warnings hidden" id="warnings"></div>
+      <div class="row-btns">
+        <button class="btn" id="downloadBtn">Download</button>
+        <button class="btn" id="savePrintsBtn">Save to Prints</button>
+        <button class="btn hidden" id="shareBtn">Share</button>
+      </div>
+      <button class="btn primary wide" id="sendBtn" disabled>Send to printer · coming next</button>
+    </div>
+    <div class="center-msg hidden" id="noSlice">
+      <p>Not sliced yet.</p>
+      <button class="btn primary" id="sliceBtn2">Slice now</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Print settings sheet ============ -->
+<div id="settingsSheet" class="overlay hidden">
+  <div class="sheet tall">
+    <div class="sheet-head">
+      <h2>Print settings</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="sheet-body">
+      <button class="pick-row" id="printerRow"><span class="k">Printer</span><span class="v" id="printerVal"></span><span class="chev">›</span></button>
+      <button class="pick-row" id="processRow"><span class="k">Process</span><span class="v" id="processVal"></span><span class="chev">›</span></button>
+
+      <h3>Filaments</h3>
+      <div id="slotList"></div>
+      <button class="btn wide" id="addSlotBtn">+ Add filament</button>
+      <p class="hint">Multi-colour printers (like the CC2 with CANVAS, up to 4) can use several filaments. Give each model its filament on the plate.</p>
+
+      <h3>Quick settings <button class="link" id="resetQuick">Reset to profile</button></h3>
+      <div class="quick">
+        <label>Layer height <span class="val" id="lhVal"></span>
+          <input type="range" id="lh" min="0.04" max="0.6" step="0.02"></label>
+        <label>Infill <span class="val" id="infillVal"></span>
+          <input type="range" id="infill" min="0" max="100" step="5"></label>
+        <label>Walls <span class="val" id="wallsVal"></span>
+          <input type="range" id="walls" min="1" max="8" step="1"></label>
+        <div class="switch-row"><span>Supports</span>
+          <span class="seg mini" id="supSeg"><button data-v="off">Off</button><button data-v="tree(auto)">Tree</button><button data-v="normal(auto)">Normal</button></span></div>
+        <div class="switch-row"><span>Brim</span>
+          <span class="seg mini" id="brimSeg"><button data-v="auto_brim">Auto</button><button data-v="no_brim">None</button><button data-v="outer_only">Outer</button></span></div>
+      </div>
+      <p class="hint" id="orcaVersion"></p>
+    </div>
+  </div>
+</div>
+
+<!-- ============ List picker (printers, processes, filaments) ============ -->
+<div id="pickerSheet" class="overlay hidden">
+  <div class="sheet tall">
+    <div class="sheet-head">
+      <h2 id="pickerTitle">Choose</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <input id="pickerSearch" class="search" type="search" placeholder="Search" autocomplete="off">
+    <div class="sheet-body list" id="pickerList"></div>
+  </div>
+</div>
+
+<!-- ============ Project menu ============ -->
+<div id="projectMenu" class="overlay hidden">
+  <div class="sheet small">
+    <div class="sheet-head"><h2 id="pmTitle">Project</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <button class="menu-item" id="pmRename">Rename</button>
+      <button class="menu-item" id="pmDuplicate">Duplicate</button>
+      <button class="menu-item danger" id="pmDelete">Delete</button>
+    </div>
+  </div>
+</div>
+
+<div id="appMenu" class="overlay hidden">
+  <div class="sheet small">
+    <div class="sheet-head"><h2>Slicer</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body">
+      <a class="menu-item" href="../upload.html">Files in the Prints folder</a>
+      <a class="menu-item" href="../">Slicer Station home</a>
+      <button class="menu-item" id="logoutBtn">Log out</button>
+      <p class="hint" id="aboutLine"></p>
+    </div>
+  </div>
+</div>
+
+<!-- ============ Slicing progress ============ -->
+<div id="sliceOverlay" class="overlay center hidden">
+  <div class="card narrow center-text">
+    <div class="spinner"></div>
+    <h2 id="sliceMsg">Slicing…</h2>
+    <p class="muted" id="sliceTime"></p>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -2,6 +2,7 @@
 #
 #   Home page ......... http://SERVER-IP:8090
 #   Upload page ....... http://SERVER-IP:8090/upload.html
+#   Phone slicer app .. http://SERVER-IP:8090/app/
 #   OrcaSlicer ........ https://SERVER-IP:3001
 #   Elegoo Slicer ..... https://SERVER-IP:3011
 #
@@ -26,6 +27,7 @@ services:
     depends_on:
       - uploader
       - launcher
+      - app
     restart: unless-stopped
 
   launcher:
@@ -55,6 +57,30 @@ services:
       - ./uploader/server.py:/app/server.py:ro
       - ./prints:/prints
     command: ["python", "-u", "/app/server.py"]
+    restart: unless-stopped
+
+  app:
+    # The phone slicer app's backend. It uses the OrcaSlicer image below (no extra
+    # download) but runs only OrcaSlicer's command line, never its desktop, so it
+    # is always on and uses no CPU while idle. The launcher doesn't stop it.
+    image: lscr.io/linuxserver/orcaslicer:latest
+    container_name: slicer-app
+    entrypoint: ["/lsiopy/bin/python3", "-u", "/app/server.py"]
+    environment:
+      - SLICER_USER=${SLICER_USER}
+      - SLICER_PASSWORD=${SLICER_PASSWORD}
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - HOME=/data
+      - GUI_USER_DIR=/gui-config/.config/OrcaSlicer/user
+      - TZ=${TZ}
+    volumes:
+      - ./app:/app:ro
+      - ./data/app:/data                                        # projects, sliced files, profile cache
+      - ./prints:/prints                                        # "Save to Prints" puts G-code here
+      - ./data/orcaslicer:/gui-config:ro                        # read your own presets from the OrcaSlicer page
+    cpus: "2.0"        # same limits as the slicers, so Jellyfin etc. come first
+    cpu_shares: 256
     restart: unless-stopped
 
   orcaslicer:

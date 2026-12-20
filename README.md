@@ -13,6 +13,7 @@ from any browser and send prints to your Centauri Carbon 2.
 | `homepage/index.html`   | The home page with buttons for each slicer            |
 | `prints/`               | Drop STL/3MF files here; both slicers can see them    |
 | `uploader/`             | Upload page backend (send files from iPad/phone)      |
+| `app/` + `homepage/app/`| The phone slicer app (server part + phone page)       |
 | `data/` (created later) | Slicer settings and profiles, kept between restarts   |
 
 ## 1. Copy the folder to your server
@@ -70,6 +71,26 @@ Open **http://SERVER-IP:8090/upload.html** (or tap *Upload models* on the home
 page), log in with your `.env` user and password, and pick files. They land in
 `prints/`, which both slicers see as `/config/prints`.
 
+## Slicer app (phone)
+
+Open **http://SERVER-IP:8090/app/** (or tap *Slicer app* on the home page) and
+log in with your `.env` user and password. It works like a phone slicer:
+
+1. **Open a model** (STL, 3MF, OBJ, STEP or ZIP). Each file becomes a project.
+2. **Plate**: tap a model to move, rotate, scale, lay it on a face, duplicate
+   or delete it. Drag it with one finger. *Arrange* packs everything on the plate.
+3. **Settings** (sliders icon, top right): printer, process, up to 4 filaments
+   with colours, and quick settings (layer height, infill, walls, supports, brim).
+   It has every printer profile that ships with OrcaSlicer, plus presets you
+   saved in the OrcaSlicer page.
+4. **Slice**: the server slices with OrcaSlicer. Then **Preview** shows the
+   layers, print time and grams. **Download**, **Save to Prints** (puts the
+   G-code in `prints/`), or **Share**.
+
+Not in this first version: painting supports/seams, several plates, and
+sending straight to the printer (coming next). Share and "Add to home screen"
+as an app need HTTPS; over plain http use Download or Save to Prints.
+
 ## 5. Connect the printer (once per slicer)
 
 1. On the CC2's screen, look up its IP address in the network settings.
@@ -88,7 +109,7 @@ IP. Reserve that IP for the printer in your router so it never changes.
 | Start again                 | `docker compose up -d`                           |
 | Update OrcaSlicer           | `docker compose pull && docker compose up -d`    |
 | Update Elegoo Slicer        | Change `ELEGOO_VERSION` in `elegooslicer/Dockerfile`, then `docker compose up -d --build` |
-| See errors                  | `docker compose logs elegooslicer` (or `orcaslicer`) |
+| See errors                  | `docker compose logs elegooslicer` (or `orcaslicer`, `app`) |
 
 ## Notes
 

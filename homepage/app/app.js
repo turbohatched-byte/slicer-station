@@ -1,0 +1,1202 @@
+// Slicer Station app: open a model, place it, slice on the home server, preview, print.
+import * as THREE from "three";
+import { OrbitControls } from "./vendor/OrbitControls.js";
+import { STLLoader } from "./vendor/STLLoader.js";
+
+const $ = (id) => document.getElementById(id);
+const API = "../api/app/";
+const KEY = "slicerStationAuth";               // shared with the upload page
+const SLOT_COLORS = ["#F2A33A", "#2BB673", "#6AA9FF", "#E5534B", "#B07CFF", "#F0F0F0", "#3A3A3A", "#FFD23F"];
+const FEATURES = ["Outer wall", "Inner wall", "Overhang wall", "Sparse infill", "Internal solid infill",
+  "Solid infill", "Top surface", "Bottom surface", "Bridge", "Internal Bridge", "Gap infill", "Skirt", "Brim",
+  "Support", "Support interface", "Support transition", "Prime tower", "Ironing", "Custom", "Other"];
+const FEATURE_COLORS = ["#FF7A1A", "#FFD23F", "#3D7BFF", "#B3263B", "#9A4DDB", "#9A4DDB", "#FF3B3B", "#4DB3A8",
+  "#5EA3E6", "#5EA3E6", "#F2F2F2", "#6E7781", "#6E7781", "#2BB673", "#1E7F4E", "#1E7F4E", "#AAAAAA", "#FF9BD2",
+  "#555B61", "#555B61"];
+
+// ---------------------------------------------------------------- state
+let auth = null;
+try { auth = localStorage.getItem(KEY) || sessionStorage.getItem(KEY); } catch (e) {}
+let project = null;          // current project (server JSON)
+let catalog = null;          // { printers, processes, filaments, defaults }
+let printerInfo = null;      // bed size etc. from /resolve
+const models = new Map();    // object id -> THREE.Mesh
+let selected = null;
+let mode = "move";
+let layFlatArmed = false;
+let view = "plate";
+let preview = null;          // parsed preview data
+let colorMode = "feature";
+
+// ---------------------------------------------------------------- helpers
+function toast(msg, bad = false, ms = 2600) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.toggle("bad", bad);
+  t.classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+function remember(v) {
+  auth = v;
+  try { v ? localStorage.setItem(KEY, v) : (localStorage.removeItem(KEY), sessionStorage.removeItem(KEY)); } catch (e) {}
+}
+
+async function api(path, opts = {}) {
+  const headers = { Authorization: auth || "", ...(opts.headers || {}) };
+  let body = opts.body;
+  if (opts.json !== undefined) { body = JSON.stringify(opts.json); headers["Content-Type"] = "application/json"; }
+  const res = await fetch(API + path, { method: opts.method || (body ? "POST" : "GET"), headers, body });
+  if (res.status === 401) { remember(null); show("login"); throw new Error("Please log in again"); }
+  if (opts.raw) {
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Error ${res.status}`);
+    return res;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong");
+  return data;
+}
+
+function upload(path, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", API + path);
+    xhr.setRequestHeader("Authorization", auth || "");
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      if (xhr.status === 401) { remember(null); show("login"); return reject(new Error("Please log in again")); }
+      xhr.status === 200 ? resolve(data) : reject(new Error(data.error || "Upload failed"));
+    };
+    xhr.onerror = () => reject(new Error("Can't reach the server"));
+    xhr.send(file);
+  });
+}
+
+const debounce = (fn, ms) => { let t; const d = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; d.flush = () => { clearTimeout(t); fn(); }; return d; };
+const shortName = (n) => (n || "").replace(/\s*@.*$/, "");
+const fmtTime = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, "0")} m` : m ? `${m} m ${String(s % 60).padStart(2, "0")} s` : `${s} s`; };
+const ago = (t) => { const d = (Date.now() / 1000 - t); if (d < 60) return "just now"; if (d < 3600) return `${Math.floor(d / 60)} min ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)} h ago`; return new Date(t * 1000).toLocaleDateString(); };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function show(screen) {
+  for (const id of ["login", "home", "work"]) $(id).classList.toggle("hidden", id !== screen);
+  if (screen === "work") resize();
+}
+function openSheet(id) { $(id).classList.remove("hidden"); }
+function closeSheet(id) { $(id).classList.add("hidden"); }
+document.querySelectorAll(".overlay").forEach((o) => {
+  o.addEventListener("click", (e) => { if (e.target === o || e.target.closest("[data-close]")) o.classList.add("hidden"); });
+});
+
+// ---------------------------------------------------------------- login
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const token = "Basic " + btoa(unescape(encodeURIComponent($("u").value + ":" + $("p").value)));
+  const res = await fetch(API + "status", { headers: { Authorization: token } }).catch(() => null);
+  if (!res) return ($("loginMsg").textContent = "Can't reach the server.");
+  if (res.status === 401) return ($("loginMsg").textContent = "Wrong user name or password.");
+  if (!res.ok) return ($("loginMsg").textContent = "The slicer app isn't running yet. Try again in a minute.");
+  remember(token);
+  route();
+});
+$("logoutBtn").addEventListener("click", () => { remember(null); closeSheet("appMenu"); show("login"); });
+
+// ---------------------------------------------------------------- routing
+window.addEventListener("hashchange", route);
+async function route() {
+  if (!auth) return show("login");
+  const m = location.hash.match(/^#p\/([a-f0-9]{12})(?:\/(preview))?/);
+  if (m) {
+    if (!project || project.id !== m[1]) {
+      try { await openProject(m[1]); } catch (e) { toast(e.message, true); location.hash = ""; return; }
+    }
+    show("work");
+    setView(m[2] ? "preview" : "plate");
+  } else {
+    saveNow();
+    project = null;
+    show("home");
+    loadHome();
+  }
+}
+
+// ---------------------------------------------------------------- home
+async function loadHome() {
+  let data;
+  try { data = await api("projects"); } catch (e) { return toast(e.message, true); }
+  const grid = $("projectGrid");
+  grid.innerHTML = "";
+  $("noProjects").classList.toggle("hidden", data.projects.length > 0);
+  for (const p of data.projects) {
+    const el = document.createElement("div");
+    el.className = "proj";
+    const est = p.slice ? `${fmtTime(p.slice.time)} · ${p.slice.grams} g` : `${p.objects} model${p.objects === 1 ? "" : "s"}`;
+    el.innerHTML = `<div class="thumb"><svg viewBox="0 0 24 24" style="width:40px;height:40px"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/></svg></div>
+      <div class="info"><div class="name">${esc(p.name)}</div><div class="meta">${esc(est)} · ${ago(p.updated)}</div></div>
+      <button class="icon-btn more" aria-label="Project menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></button>`;
+    el.addEventListener("click", (e) => {
+      if (e.target.closest(".more")) return projectMenu(p);
+      location.hash = `#p/${p.id}`;
+    });
+    grid.appendChild(el);
+    if (p.thumb) {
+      api(`projects/${p.id}/thumb?t=${Math.floor(p.updated)}`, { raw: true })
+        .then((r) => r.blob()).then((b) => {
+          const t = el.querySelector(".thumb");
+          t.innerHTML = "";
+          t.style.backgroundImage = `url(${URL.createObjectURL(b)})`;
+        }).catch(() => {});
+    }
+  }
+}
+
+function projectMenu(p) {
+  $("pmTitle").textContent = p.name;
+  $("pmRename").onclick = async () => {
+    const name = prompt("Project name", p.name);
+    closeSheet("projectMenu");
+    if (name && name.trim()) { await api(`projects/${p.id}`, { method: "PUT", json: { name: name.trim() } }).catch((e) => toast(e.message, true)); loadHome(); }
+  };
+  $("pmDuplicate").onclick = async () => {
+    closeSheet("projectMenu");
+    await api(`projects/${p.id}/duplicate`, { method: "POST" }).catch((e) => toast(e.message, true));
+    loadHome();
+  };
+  $("pmDelete").onclick = async () => {
+    closeSheet("projectMenu");
+    if (!confirm(`Delete “${p.name}”? This can't be undone.`)) return;
+    await api(`projects/${p.id}/delete`, { method: "POST" }).catch((e) => toast(e.message, true));
+    loadHome();
+  };
+  openSheet("projectMenu");
+}
+$("menuBtn").addEventListener("click", async () => {
+  openSheet("appMenu");
+  try { const s = await api("status"); $("aboutLine").textContent = `Slicing with OrcaSlicer ${s.orca} on your server.`; } catch (e) {}
+});
+
+async function openFiles(files, intoProject) {
+  const file = files && files[0];
+  if (!file) return;
+  const box = $("uploadBox");
+  if (!intoProject) {
+    box.classList.remove("hidden");
+    $("uploadName").textContent = file.name;
+  }
+  const progress = (f) => {
+    if (intoProject) return toast(f < 1 ? `Uploading… ${Math.round(f * 100)}%` : "Reading the model…", false, 60000);
+    $("uploadBar").style.width = `${Math.round(f * 100)}%`;
+    $("uploadPct").textContent = f < 1 ? `${Math.round(f * 100)}%` : "Reading the model…";
+  };
+  try {
+    if (intoProject) {
+      saveNow();
+      const res = await upload(`projects/${project.id}/models?name=${encodeURIComponent(file.name)}`, file, progress);
+      project = res.project;
+      await syncModels();
+      placeNew(res.added.map((o) => o.id));
+      resetView();
+      toast(`Added ${res.added.length} model${res.added.length === 1 ? "" : "s"}`);
+    } else {
+      const p = await upload(`projects?name=${encodeURIComponent(file.name)}`, file, progress);
+      location.hash = `#p/${p.id}`;
+    }
+  } catch (e) {
+    toast(e.message, true, 6000);
+  } finally {
+    box.classList.add("hidden");
+    $("uploadBar").style.width = "0";
+  }
+}
+$("openFile").addEventListener("change", (e) => { openFiles(e.target.files, false); e.target.value = ""; });
+$("addFile").addEventListener("change", (e) => { openFiles(e.target.files, true); e.target.value = ""; });
+const openCard = $("openCard");
+openCard.addEventListener("dragover", (e) => { e.preventDefault(); openCard.classList.add("over"); });
+openCard.addEventListener("dragleave", () => openCard.classList.remove("over"));
+openCard.addEventListener("drop", (e) => { e.preventDefault(); openCard.classList.remove("over"); openFiles(e.dataTransfer.files, false); });
+
+// ---------------------------------------------------------------- 3D scene
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setClearColor(0x111315);
+$("viewport").appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 1, 5000);
+camera.up.set(0, 0, 1);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+controls.screenSpacePanning = true;
+controls.maxPolarAngle = Math.PI * 0.96;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x30343a, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(-150, -250, 400);
+scene.add(sun);
+const bedGroup = new THREE.Group();
+const modelGroup = new THREE.Group();
+const previewGroup = new THREE.Group();
+scene.add(bedGroup, modelGroup, previewGroup);
+const loader = new STLLoader();
+const raycaster = new THREE.Raycaster();
+let needsRender = true;
+const requestRender = () => (needsRender = true);
+controls.addEventListener("change", requestRender);
+
+function resize() {
+  const el = $("viewport");
+  const w = el.clientWidth || window.innerWidth, h = el.clientHeight || window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  requestRender();
+}
+window.addEventListener("resize", resize);
+(function loop() {
+  requestAnimationFrame(loop);
+  if (controls.update() || needsRender) {
+    needsRender = false;
+    renderer.render(scene, camera);
+  }
+})();
+
+function bedBounds() {
+  const pts = printerInfo?.bed || [[0, 0], [256, 0], [256, 256], [0, 256]];
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), h: printerInfo?.height || 250 };
+}
+
+function buildBed() {
+  bedGroup.clear();
+  const b = bedBounds();
+  const shape = new THREE.Shape((printerInfo?.bed || [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]]).map(([x, y]) => new THREE.Vector2(x, y)));
+  const plate = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshStandardMaterial({ color: 0x24282d, roughness: 0.9 }));
+  plate.position.z = -0.05;
+  bedGroup.add(plate);
+  const grid = [];
+  for (let x = Math.ceil(b.x0 / 10) * 10; x <= b.x1; x += 10) grid.push(x, b.y0, 0, x, b.y1, 0);
+  for (let y = Math.ceil(b.y0 / 10) * 10; y <= b.y1; y += 10) grid.push(b.x0, y, 0, b.x1, y, 0);
+  const gg = new THREE.BufferGeometry();
+  gg.setAttribute("position", new THREE.Float32BufferAttribute(grid, 3));
+  bedGroup.add(new THREE.LineSegments(gg, new THREE.LineBasicMaterial({ color: 0x343a41 })));
+  const edge = new THREE.BufferGeometry().setFromPoints([...shape.getPoints(), shape.getPoints()[0]].map((p) => new THREE.Vector3(p.x, p.y, 0.02)));
+  bedGroup.add(new THREE.Line(edge, new THREE.LineBasicMaterial({ color: 0x5b636c })));
+  const ex = printerInfo?.exclude || [];
+  if (ex.length >= 3) {
+    const es = new THREE.Shape(ex.map(([x, y]) => new THREE.Vector2(x, y)));
+    const m = new THREE.Mesh(new THREE.ShapeGeometry(es), new THREE.MeshBasicMaterial({ color: 0x5a2626, transparent: true, opacity: 0.8 }));
+    m.position.z = 0.03;
+    bedGroup.add(m);
+  }
+  const box = new THREE.Box3(new THREE.Vector3(b.x0, b.y0, 0), new THREE.Vector3(b.x1, b.y1, b.h));
+  const helper = new THREE.Box3Helper(box, 0x2a2e33);
+  bedGroup.add(helper);
+  requestRender();
+}
+
+// Frame the models (or the whole bed when it's empty), looking from the front at 40°.
+function resetView(wholeBed = false) {
+  const b = bedBounds();
+  const box = new THREE.Box3();
+  if (!wholeBed) for (const m of models.values()) { m.updateMatrixWorld(true); box.expandByObject(m); }
+  if (box.isEmpty()) box.set(new THREE.Vector3(b.x0, b.y0, 0), new THREE.Vector3(b.x1, b.y1, 0));
+  const c = box.getCenter(new THREE.Vector3());
+  const s = box.getSize(new THREE.Vector3());
+  const r = Math.max(Math.hypot(s.x, s.y, s.z) / 2, 45);   // never closer than a ~90 mm area
+  const vfov = THREE.MathUtils.degToRad(camera.fov);
+  const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
+  const dist = (r / Math.sin(Math.min(vfov, hfov) / 2)) * 1.05;
+  const elev = THREE.MathUtils.degToRad(40);
+  controls.target.copy(c);
+  camera.position.set(c.x, c.y - dist * Math.cos(elev), c.z + dist * Math.sin(elev));
+  // Shift the view down a little so the floating panels don't cover the models.
+  camera.lookAt(c);
+  camera.updateMatrixWorld();
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion).multiplyScalar(-r * (camera.aspect < 1 ? 0.32 : 0.1));
+  controls.target.add(up);
+  camera.position.add(up);
+  controls.update();
+  requestRender();
+}
+let viewToggle = false;
+$("viewBtn").addEventListener("click", () => { viewToggle = !viewToggle; resetView(viewToggle); });
+
+// ---------------------------------------------------------------- project
+async function openProject(id) {
+  clearModels();
+  previewGroup.clear();
+  preview = null;
+  project = await api(`projects/${id}`);
+  $("projectName").textContent = project.name;
+  await Promise.all([loadCatalog(), resolvePrinter()]);
+  buildBed();
+  resize();
+  await syncModels();
+  const unplaced = project.objects.filter((o) => !o.position).map((o) => o.id);
+  if (unplaced.length) placeNew(unplaced);
+  resetView();
+  updateSettingsLine();
+  updateStatus();
+  if (project.job && ["waiting", "slicing"].includes(project.job.state)) watchSlice();
+}
+
+function clearModels() {
+  for (const m of models.values()) { modelGroup.remove(m); m.geometry.dispose(); }
+  models.clear();
+  select(null);
+}
+
+const meshCache = new Map();
+async function syncModels() {
+  const want = new Set(project.objects.map((o) => o.id));
+  for (const [id, m] of models) if (!want.has(id)) { modelGroup.remove(m); models.delete(id); }
+  for (const o of project.objects) {
+    let mesh = models.get(o.id);
+    if (!mesh) {
+      let geom = meshCache.get(project.id + o.mesh);
+      if (!geom) {
+        const res = await api(`projects/${project.id}/mesh/${o.mesh}`, { raw: true });
+        geom = loader.parse(await res.arrayBuffer());
+        geom.computeBoundingBox();
+        meshCache.set(project.id + o.mesh, geom);
+      }
+      mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.55, metalness: 0.05 }));
+      mesh.userData.id = o.id;
+      models.set(o.id, mesh);
+      modelGroup.add(mesh);
+    }
+    if (o.position) mesh.position.fromArray(o.position);
+    mesh.quaternion.fromArray(o.quaternion || [0, 0, 0, 1]);
+    mesh.scale.fromArray(o.scale || [1, 1, 1]);
+    paintModel(o.id);
+  }
+  checkBounds();
+  requestRender();
+}
+
+const objById = (id) => project.objects.find((o) => o.id === id);
+function slotColor(i) {
+  const f = project.settings.filaments || [];
+  return (f[i] && f[i].color) || SLOT_COLORS[i % SLOT_COLORS.length];
+}
+function paintModel(id) {
+  const m = models.get(id), o = objById(id);
+  if (!m || !o) return;
+  const c = new THREE.Color(slotColor(o.slot || 0));
+  if (m.userData.out) c.lerp(new THREE.Color(0xe5534b), 0.75);
+  m.material.color.copy(c);
+  m.material.emissive.set(id === selected ? 0x3a2a10 : 0x000000);
+}
+
+function dropToBed(mesh) {
+  mesh.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(mesh);
+  mesh.position.z -= box.min.z;
+  mesh.updateMatrixWorld(true);
+}
+
+function writeBack(id) {
+  const m = models.get(id), o = objById(id);
+  if (!m || !o) return;
+  o.position = m.position.toArray().map((v) => +v.toFixed(4));
+  o.quaternion = m.quaternion.toArray().map((v) => +v.toFixed(6));
+  o.scale = m.scale.toArray().map((v) => +v.toFixed(5));
+}
+
+function changed(ids) {
+  for (const id of ids) writeBack(id);
+  project.slice = null;
+  checkBounds();
+  updateStatus();
+  save();
+  requestRender();
+}
+
+const save = debounce(async () => {
+  if (!project) return;
+  const p = project;
+  try {
+    const res = await api(`projects/${p.id}`, { method: "PUT", json: {
+      objects: p.objects.map(({ id, position, quaternion, scale, slot, name, copy_of }) => ({ id, position, quaternion, scale, slot, name, copy_of })),
+      settings: p.settings } });
+    if (project && project.id === p.id) {
+      for (const o of project.objects) delete o.copy_of;
+      project.slice = res.slice;
+    }
+    saveThumb();
+  } catch (e) { toast(e.message, true); }
+}, 600);
+function saveNow() { save.flush && project && save.flush(); }
+
+const saveThumb = debounce(async () => {
+  if (!project || !project.objects.length) return;
+  const blob = await snapshot(256);
+  if (blob) api(`projects/${project.id}/thumb`, { method: "POST", body: blob }).catch(() => {});
+}, 1500);
+
+function checkBounds() {
+  const b = bedBounds();
+  let bad = 0;
+  for (const [id, m] of models) {
+    m.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(m);
+    let out = box.min.x < b.x0 - 0.01 || box.max.x > b.x1 + 0.01 || box.min.y < b.y0 - 0.01 || box.max.y > b.y1 + 0.01 || box.max.z > b.h + 0.01;
+    const ex = printerInfo?.exclude || [];
+    if (!out && ex.length >= 3) {
+      const exs = ex.map((p) => p[0]), eys = ex.map((p) => p[1]);
+      out = box.max.x > Math.min(...exs) && box.min.x < Math.max(...exs) && box.max.y > Math.min(...eys) && box.min.y < Math.max(...eys);
+    }
+    if (m.userData.out !== out) { m.userData.out = out; }
+    paintModel(id);
+    if (out) bad++;
+  }
+  return bad;
+}
+
+function updateStatus() {
+  const st = $("plateStatus");
+  const bad = [...models.values()].filter((m) => m.userData.out).length;
+  st.classList.toggle("warn", bad > 0);
+  if (!project.objects.length) st.textContent = "Add a model to start.";
+  else if (bad) st.textContent = `${bad} model${bad === 1 ? " is" : "s are"} off the plate (shown in red).`;
+  else if (project.slice) st.textContent = `Sliced · ${fmtTime(project.slice.summary.time)} · ${project.slice.summary.grams} g`;
+  else st.textContent = `${project.objects.length} model${project.objects.length === 1 ? "" : "s"} on the plate`;
+}
+
+// ---- placing and arranging
+function footprint(mesh) {
+  mesh.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(mesh);
+  return { w: box.max.x - box.min.x, d: box.max.y - box.min.y, ox: mesh.position.x - (box.min.x + box.max.x) / 2, oy: mesh.position.y - (box.min.y + box.max.y) / 2 };
+}
+
+function placeNew(ids) {
+  const b = bedBounds();
+  const gap = 6;
+  const taken = [];
+  for (const [id, m] of models) if (!ids.includes(id) && objById(id)?.position) {
+    m.updateMatrixWorld(true);
+    taken.push(new THREE.Box3().setFromObject(m));
+  }
+  const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+  for (const id of ids) {
+    const m = models.get(id);
+    if (!m) continue;
+    m.position.set(cx, cy, 0);
+    dropToBed(m);
+    const f = footprint(m);
+    let best = null;
+    // Search outward from the centre for a free spot.
+    for (let r = 0; r < 400 && !best; r += 8) {
+      const steps = r === 0 ? 1 : Math.ceil((2 * Math.PI * r) / 8);
+      for (let s = 0; s < steps; s++) {
+        const a = (s / steps) * Math.PI * 2;
+        const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+        const box = new THREE.Box3(new THREE.Vector3(x - f.w / 2 - gap / 2, y - f.d / 2 - gap / 2, 0), new THREE.Vector3(x + f.w / 2 + gap / 2, y + f.d / 2 + gap / 2, 1));
+        if (box.min.x < b.x0 || box.max.x > b.x1 || box.min.y < b.y0 || box.max.y > b.y1) continue;
+        if (taken.some((t) => t.intersectsBox(box))) continue;
+        best = [x, y];
+        taken.push(box);
+        break;
+      }
+    }
+    const [x, y] = best || [cx, cy];
+    m.position.x = x + f.ox;
+    m.position.y = y + f.oy;
+  }
+  changed(ids);
+}
+
+function arrange() {
+  const b = bedBounds();
+  const gap = 8;
+  const items = [...models.values()].map((m) => ({ m, f: footprint(m) })).sort((a, c) => c.f.d * c.f.w - a.f.d * a.f.w);
+  const rows = [];
+  let row = { items: [], w: 0, d: 0 };
+  const maxW = b.x1 - b.x0 - 4;
+  for (const it of items) {
+    if (row.items.length && row.w + gap + it.f.w > maxW) { rows.push(row); row = { items: [], w: 0, d: 0 }; }
+    row.w += (row.items.length ? gap : 0) + it.f.w;
+    row.d = Math.max(row.d, it.f.d);
+    row.items.push(it);
+  }
+  if (row.items.length) rows.push(row);
+  const total = rows.reduce((s, r) => s + r.d, 0) + gap * (rows.length - 1);
+  let y = (b.y0 + b.y1) / 2 - total / 2;
+  for (const r of rows) {
+    let x = (b.x0 + b.x1) / 2 - r.w / 2;
+    for (const it of r.items) {
+      it.m.position.x = x + it.f.w / 2 + it.f.ox;
+      it.m.position.y = y + r.d / 2 + it.f.oy;
+      x += it.f.w + gap;
+    }
+    y += r.d + gap;
+  }
+  changed([...models.keys()]);
+  if (total > b.y1 - b.y0) toast("Not everything fits on one plate.", true);
+}
+$("arrangeBtn").addEventListener("click", () => { if (models.size) arrange(); });
+
+// ---- selection & object panel
+function select(id) {
+  const prev = selected;
+  selected = id;
+  if (prev) paintModel(prev);
+  if (id) paintModel(id);
+  layFlatArmed = false;
+  $("layFlatBtn").classList.remove("on");
+  $("objectPanel").classList.toggle("hidden", !id);
+  $("plateBar").classList.toggle("hidden", !!id);
+  if (id) fillPanel();
+  requestRender();
+}
+function fillPanel() {
+  const o = objById(selected), m = models.get(selected);
+  if (!o || !m) return;
+  $("objName").value = o.name;
+  $("posX").value = m.position.x.toFixed(1);
+  $("posY").value = m.position.y.toFixed(1);
+  $("scalePct").value = Math.round(m.scale.x * 100);
+  m.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(m), s = box.getSize(new THREE.Vector3());
+  $("sizeLine").textContent = `Size: ${s.x.toFixed(1)} × ${s.y.toFixed(1)} × ${s.z.toFixed(1)} mm`;
+  const slots = $("objSlots");
+  slots.innerHTML = "";
+  (project.settings.filaments || []).forEach((f, i) => {
+    const b = document.createElement("button");
+    b.className = "slot-chip" + ((o.slot || 0) === i ? " on" : "");
+    b.innerHTML = `<span class="dot" style="background:${esc(f.color || slotColor(i))}"></span>${i + 1} · ${esc(shortName(f.name))}`;
+    b.onclick = () => { o.slot = i; paintModel(o.id); changed([o.id]); fillPanel(); };
+    slots.appendChild(b);
+  });
+  setMode(mode);
+}
+function setMode(m) {
+  mode = m;
+  document.querySelectorAll("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
+  document.querySelectorAll("#objectPanel .mode-body").forEach((b) => b.classList.toggle("hidden", b.dataset.for !== m));
+}
+$("modeSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setMode(b.dataset.mode); });
+$("deselectBtn").addEventListener("click", () => select(null));
+$("objName").addEventListener("change", () => { const o = objById(selected); if (o) { o.name = $("objName").value.trim() || o.name; save(); } });
+for (const id of ["posX", "posY"]) $(id).addEventListener("change", () => {
+  const m = models.get(selected);
+  if (!m) return;
+  const v = parseFloat($(id).value);
+  if (!isNaN(v)) { m.position[id === "posX" ? "x" : "y"] = v; changed([selected]); fillPanel(); }
+});
+$("centerBtn").addEventListener("click", () => {
+  const m = models.get(selected), b = bedBounds();
+  if (!m) return;
+  const f = footprint(m);
+  m.position.x = (b.x0 + b.x1) / 2 + f.ox;
+  m.position.y = (b.y0 + b.y1) / 2 + f.oy;
+  changed([selected]); fillPanel();
+});
+document.querySelectorAll("[data-rot]").forEach((b) => b.addEventListener("click", () => {
+  const m = models.get(selected);
+  if (!m) return;
+  const [axis, deg] = b.dataset.rot.split(",");
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(axis === "x" ? 1 : 0, axis === "y" ? 1 : 0, axis === "z" ? 1 : 0), THREE.MathUtils.degToRad(+deg));
+  m.quaternion.premultiply(q);
+  dropToBed(m);
+  changed([selected]); fillPanel();
+}));
+$("resetRotBtn").addEventListener("click", () => {
+  const m = models.get(selected);
+  if (!m) return;
+  m.quaternion.identity();
+  dropToBed(m);
+  changed([selected]); fillPanel();
+});
+$("layFlatBtn").addEventListener("click", () => {
+  layFlatArmed = !layFlatArmed;
+  $("layFlatBtn").classList.toggle("on", layFlatArmed);
+  $("layFlatBtn").textContent = layFlatArmed ? "Tap a face…" : "Lay on face";
+});
+function setScale(f) {
+  const m = models.get(selected);
+  if (!m || !(f > 0)) return;
+  m.scale.setScalar(Math.max(0.01, Math.min(20, f)));
+  dropToBed(m);
+  changed([selected]); fillPanel();
+}
+$("scalePct").addEventListener("change", () => setScale(parseFloat($("scalePct").value) / 100));
+document.querySelectorAll("[data-scale]").forEach((b) => b.addEventListener("click", () => {
+  const m = models.get(selected);
+  if (!m) return;
+  setScale(b.dataset.scale === "reset" ? 1 : m.scale.x * parseFloat(b.dataset.scale));
+}));
+$("dupBtn").addEventListener("click", () => {
+  const o = objById(selected);
+  if (!o) return;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (x) => x.toString(16).padStart(2, "0")).join("");
+  const copy = { ...JSON.parse(JSON.stringify(o)), id, copy_of: o.id, name: o.name };
+  project.objects.push(copy);
+  const src = models.get(o.id);
+  const mesh = new THREE.Mesh(src.geometry, src.material.clone());
+  mesh.userData.id = id;
+  mesh.position.copy(src.position);
+  mesh.quaternion.copy(src.quaternion);
+  mesh.scale.copy(src.scale);
+  models.set(id, mesh);
+  modelGroup.add(mesh);
+  placeNew([id]);
+  select(id);
+});
+$("delBtn").addEventListener("click", () => {
+  const id = selected;
+  if (!id) return;
+  project.objects = project.objects.filter((o) => o.id !== id);
+  const m = models.get(id);
+  modelGroup.remove(m);
+  models.delete(id);
+  select(null);
+  changed([]);
+});
+
+// ---- touch / mouse on the plate
+const pointers = new Map();
+let drag = null;
+let tap = null;
+const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+
+function hitModel(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  return raycaster.intersectObjects([...models.values()], false)[0] || null;
+}
+function planePoint(ev, z) {
+  const r = renderer.domElement.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  plane.constant = -z;
+  return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+}
+
+// Capture phase on the parent runs before OrbitControls, so a finger on a model moves the model.
+$("viewport").addEventListener("pointerdown", (ev) => {
+  pointers.set(ev.pointerId, ev);
+  if (view !== "plate") return;
+  if (pointers.size > 1) {           // second finger: hand over to view controls
+    if (drag) { drag = null; controls.enabled = true; }
+    tap = null;
+    return;
+  }
+  tap = { x: ev.clientX, y: ev.clientY, t: Date.now() };
+  const hit = hitModel(ev);
+  if (hit && layFlatArmed && hit.object.userData.id === selected) {
+    layFlat(hit);
+    tap = null;
+    ev.stopPropagation();
+    return;
+  }
+  if (hit && ev.button === 0) {
+    const id = hit.object.userData.id;
+    if (id !== selected) select(id);
+    const p = planePoint(ev, hit.point.z);   // a finger on a model always moves it
+    if (p) {
+      drag = { id, z: hit.point.z, off: new THREE.Vector3().subVectors(hit.object.position, p), moved: false };
+      controls.enabled = false;
+    }
+  }
+}, { capture: true });
+
+window.addEventListener("pointermove", (ev) => {
+  if (pointers.has(ev.pointerId)) pointers.set(ev.pointerId, ev);
+  if (!drag || view !== "plate") return;
+  const p = planePoint(ev, drag.z);
+  const m = models.get(drag.id);
+  if (!p || !m) return;
+  m.position.x = p.x + drag.off.x;
+  m.position.y = p.y + drag.off.y;
+  drag.moved = true;
+  m.updateMatrixWorld(true);
+  requestRender();
+});
+
+window.addEventListener("pointerup", endPointer);
+window.addEventListener("pointercancel", endPointer);
+function endPointer(ev) {
+  pointers.delete(ev.pointerId);
+  if (drag) {
+    const d = drag;
+    drag = null;
+    controls.enabled = true;
+    if (d.moved) { changed([d.id]); if (d.id === selected) fillPanel(); }
+  }
+  if (tap && view === "plate" && ev.target === renderer.domElement) {
+    const moved = Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y);
+    if (moved < 6 && Date.now() - tap.t < 400 && !hitModel(ev)) select(null);
+  }
+  tap = null;
+}
+
+function layFlat(hit) {
+  const m = hit.object;
+  const n = hit.face.normal.clone().transformDirection(m.matrixWorld).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, -1));
+  m.quaternion.premultiply(q);
+  dropToBed(m);
+  layFlatArmed = false;
+  $("layFlatBtn").classList.remove("on");
+  $("layFlatBtn").textContent = "Lay on face";
+  changed([m.userData.id]);
+  fillPanel();
+  toast("Laid flat on that face");
+}
+
+// ---------------------------------------------------------------- snapshots
+let snapRenderer = null;
+async function snapshot(size) {
+  if (!models.size) return null;
+  if (!snapRenderer) {
+    snapRenderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+    snapRenderer.setClearColor(0x1a1d20);
+  }
+  snapRenderer.setPixelRatio(1);
+  snapRenderer.setSize(size, size, false);
+  const box = new THREE.Box3();
+  for (const m of models.values()) { m.updateMatrixWorld(true); box.expandByObject(m); }
+  const c = box.getCenter(new THREE.Vector3()), r = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 5);
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.5, 5000);
+  cam.up.set(0, 0, 1);
+  const dir = new THREE.Vector3(0.55, -1, 0.85).normalize();
+  cam.position.copy(c).addScaledVector(dir, r / Math.sin(THREE.MathUtils.degToRad(15)) * 1.05);
+  cam.lookAt(c);
+  const hidden = [bedGroup.visible, previewGroup.visible, modelGroup.visible];
+  bedGroup.visible = false; previewGroup.visible = false; modelGroup.visible = true;
+  const sel = selected;
+  if (sel) { selected = null; paintModel(sel); }
+  snapRenderer.render(scene, cam);
+  if (sel) { selected = sel; paintModel(sel); }
+  [bedGroup.visible, previewGroup.visible, modelGroup.visible] = hidden;
+  return await new Promise((res) => snapRenderer.domElement.toBlob(res, "image/png"));
+}
+const blobToDataURL = (b) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+
+// ---------------------------------------------------------------- settings
+async function loadCatalog() {
+  catalog = await api(`catalog?printer=${encodeURIComponent(project.settings.printer)}`);
+  $("orcaVersion").textContent = `Profiles from OrcaSlicer ${catalog.version}.`;
+}
+async function resolvePrinter() {
+  try {
+    printerInfo = await api("resolve", { method: "POST", json: { ...project.settings, overrides: {} } });
+  } catch (e) {
+    printerInfo = null;
+    toast(e.message, true, 6000);
+  }
+}
+function updateSettingsLine() {
+  const s = project.settings;
+  const fil = (s.filaments || []).map((f) => shortName(f.name)).join(" + ");
+  $("settingsLine").textContent = `${shortName(s.printer).replace(/ nozzle$/, "")} · ${shortName(s.process)} · ${fil}`;
+}
+
+function openSettings() {
+  renderSettings();
+  openSheet("settingsSheet");
+}
+$("settingsBtn").addEventListener("click", openSettings);
+$("projectTitle").addEventListener("click", openSettings);
+
+function renderSettings() {
+  const s = project.settings;
+  $("printerVal").textContent = s.printer;
+  $("processVal").textContent = s.process;
+  const list = $("slotList");
+  list.innerHTML = "";
+  (s.filaments || []).forEach((f, i) => {
+    const row = document.createElement("div");
+    row.className = "slot";
+    row.innerHTML = `<span class="num">${i + 1}</span><input type="color" value="${esc(f.color || SLOT_COLORS[i])}" aria-label="Colour">
+      <button class="pick-row"><span class="v">${esc(f.name)}</span><span class="chev">›</span></button>
+      ${s.filaments.length > 1 ? `<button class="icon-btn" aria-label="Remove"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : ""}`;
+    row.querySelector("input").addEventListener("input", (e) => { f.color = e.target.value.toUpperCase(); settingsChanged(false); });
+    row.querySelector(".pick-row").addEventListener("click", () => pick("filament", f.name, (name) => { f.name = name; settingsChanged(true); renderSettings(); }));
+    const rm = row.querySelector(".icon-btn");
+    if (rm) rm.addEventListener("click", () => {
+      s.filaments.splice(i, 1);
+      for (const o of project.objects) if ((o.slot || 0) >= i && o.slot > 0) o.slot = (o.slot || 0) === i ? 0 : o.slot - 1;
+      settingsChanged(true); renderSettings();
+    });
+    list.appendChild(row);
+  });
+  $("addSlotBtn").classList.toggle("hidden", (s.filaments || []).length >= 8);
+  renderQuick();
+}
+$("addSlotBtn").addEventListener("click", () => {
+  const s = project.settings;
+  const last = s.filaments[s.filaments.length - 1];
+  s.filaments.push({ name: last ? last.name : catalog.defaults.filament, color: SLOT_COLORS[s.filaments.length % SLOT_COLORS.length] });
+  settingsChanged(true);
+  renderSettings();
+});
+$("printerRow").addEventListener("click", () => pick("printer", project.settings.printer, async (name) => {
+  const s = project.settings;
+  s.printer = name;
+  catalog = await api(`catalog?printer=${encodeURIComponent(name)}`);
+  // Start from the printer's own default process and filament, like OrcaSlicer does.
+  const procs = catalog.processes.map((p) => p.name);
+  const d = catalog.printer_defaults || {};
+  s.process = procs.includes(d.process) ? d.process : procs[0] || s.process;
+  const fils = catalog.filaments.map((p) => p.name);
+  const defFil = (d.filaments || []).find((n) => fils.includes(n)) || fils.find((n) => /PLA/.test(n)) || fils[0];
+  for (const f of s.filaments) if (!fils.includes(f.name)) f.name = defFil || f.name;
+  s.overrides = {};
+  await settingsChanged(true);
+  buildBed();
+  resetView();
+  renderSettings();
+}));
+$("processRow").addEventListener("click", () => pick("process", project.settings.process, (name) => {
+  project.settings.process = name;
+  project.settings.overrides = {};
+  settingsChanged(true);
+  renderSettings();
+}));
+
+async function settingsChanged(resolveAgain) {
+  project.slice = null;
+  updateSettingsLine();
+  for (const id of models.keys()) paintModel(id);
+  if (selected) fillPanel();
+  save();
+  updateStatus();
+  requestRender();
+  if (resolveAgain) {
+    await resolvePrinter();
+    checkBounds();
+    updateStatus();
+    renderQuick();
+  }
+}
+
+function renderQuick() {
+  const base = printerInfo?.process || {};
+  const ov = project.settings.overrides || (project.settings.overrides = {});
+  const val = (k) => (ov[k] !== undefined && ov[k] !== null ? ov[k] : base[k]);
+  const lh = +val("layer_height") || 0.2;
+  $("lh").value = lh; $("lhVal").textContent = `${lh.toFixed(2)} mm`;
+  const inf = +val("infill"); $("infill").value = inf; $("infillVal").textContent = `${inf}%`;
+  const w = +val("walls"); $("walls").value = w; $("wallsVal").textContent = w;
+  const sup = val("supports") ? (val("support_type") || "tree(auto)") : "off";
+  document.querySelectorAll("#supSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === sup));
+  const brim = val("brim");
+  document.querySelectorAll("#brimSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === brim));
+}
+function setOverride(k, v) {
+  project.settings.overrides = project.settings.overrides || {};
+  project.settings.overrides[k] = v;
+  settingsChanged(false);
+  renderQuick();
+}
+$("lh").addEventListener("input", () => { $("lhVal").textContent = `${(+$("lh").value).toFixed(2)} mm`; });
+$("lh").addEventListener("change", () => setOverride("layer_height", +(+$("lh").value).toFixed(2)));
+$("infill").addEventListener("input", () => { $("infillVal").textContent = `${$("infill").value}%`; });
+$("infill").addEventListener("change", () => setOverride("infill", +$("infill").value));
+$("walls").addEventListener("input", () => { $("wallsVal").textContent = $("walls").value; });
+$("walls").addEventListener("change", () => setOverride("walls", +$("walls").value));
+$("supSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  project.settings.overrides = project.settings.overrides || {};
+  if (b.dataset.v === "off") setOverride("supports", false);
+  else { project.settings.overrides.support_type = b.dataset.v; setOverride("supports", true); }
+});
+$("brimSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setOverride("brim", b.dataset.v); });
+$("resetQuick").addEventListener("click", () => { project.settings.overrides = {}; settingsChanged(false); renderQuick(); });
+
+// ---- picker
+function pick(kind, current, done) {
+  const items = kind === "printer" ? catalog.printers : kind === "process" ? catalog.processes : catalog.filaments;
+  $("pickerTitle").textContent = kind === "printer" ? "Printer" : kind === "process" ? "Process" : "Filament";
+  $("pickerSearch").value = "";
+  const groupOf = (p) => p.user ? "My presets" : kind === "filament" && p.vendor === "OrcaFilamentLibrary"
+    ? (p.family ? p.family.split("/")[0] : "Generic") : p.vendor;
+  function render() {
+    const q = $("pickerSearch").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = $("pickerList");
+    list.innerHTML = "";
+    let shown = 0;
+    let group = null;
+    const sorted = kind === "printer"
+      ? [...items].sort((a, b) => (b.user ? 1 : 0) - (a.user ? 1 : 0) || groupOf(a).localeCompare(groupOf(b)) || a.name.localeCompare(b.name, undefined, { numeric: true }))
+      : items;
+    const frag = document.createDocumentFragment();
+    for (const p of sorted) {
+      const hay = (p.name + " " + groupOf(p)).toLowerCase();
+      if (q.length && !q.every((w) => hay.includes(w))) continue;
+      if (kind === "printer" && !q.length && shown > 400) break;
+      const g = groupOf(p);
+      if (g !== group) {
+        group = g;
+        const h = document.createElement("div");
+        h.className = "group";
+        h.textContent = g;
+        frag.appendChild(h);
+      }
+      const b = document.createElement("button");
+      b.className = "item" + (p.name === current ? " sel" : "");
+      b.textContent = p.name;
+      b.onclick = () => { closeSheet("pickerSheet"); done(p.name); };
+      frag.appendChild(b);
+      shown++;
+    }
+    list.appendChild(frag);
+    if (!shown) list.innerHTML = `<p class="muted">Nothing matches.</p>`;
+    if (kind === "printer" && !q.length) {
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = `${items.length} printers. Type to search, e.g. “Elegoo Carbon”.`;
+      list.prepend(hint);
+    }
+    const sel = list.querySelector(".sel");
+    if (sel) sel.scrollIntoView({ block: "center" });
+  }
+  $("pickerSearch").oninput = render;
+  render();
+  openSheet("pickerSheet");
+}
+
+// ---------------------------------------------------------------- slicing
+async function slice() {
+  if (!project.objects.length) return toast("Add a model first.", true);
+  if (checkBounds()) { updateStatus(); return toast("Move the red models onto the plate first.", true); }
+  select(null);
+  save.flush();
+  await new Promise((r) => setTimeout(r, 50));
+  let thumbnail = null;
+  try { const b = await snapshot(144); if (b) thumbnail = await blobToDataURL(b); } catch (e) {}
+  await waitForSave();
+  $("sliceMsg").textContent = "Sending to the slicer…";
+  $("sliceTime").textContent = "";
+  openSheet("sliceOverlay");
+  try {
+    await api(`projects/${project.id}/slice`, { method: "POST", json: { thumbnail } });
+    await watchSlice();
+  } catch (e) {
+    closeSheet("sliceOverlay");
+    toast(e.message, true, 8000);
+  }
+}
+async function waitForSave() {
+  // Make sure the server has the latest positions before slicing.
+  await api(`projects/${project.id}`, { method: "PUT", json: {
+    objects: project.objects.map(({ id, position, quaternion, scale, slot, name, copy_of }) => ({ id, position, quaternion, scale, slot, name, copy_of })),
+    settings: project.settings } });
+  for (const o of project.objects) delete o.copy_of;
+}
+async function watchSlice() {
+  openSheet("sliceOverlay");
+  const pid = project.id;
+  for (;;) {
+    const job = await api(`projects/${pid}/slice`);
+    if (!project || project.id !== pid) return closeSheet("sliceOverlay");
+    if (job.state === "done") {
+      closeSheet("sliceOverlay");
+      project.slice = { summary: job.summary, warnings: job.warnings || [], at: Date.now() };
+      updateStatus();
+      saveThumb();
+      location.hash = `#p/${pid}/preview`;
+      if (view === "preview") loadPreview();
+      return;
+    }
+    if (job.state === "error" || job.state === "none") {
+      closeSheet("sliceOverlay");
+      alert("Slicing didn't work:\n\n" + (job.message || "Unknown problem"));
+      return;
+    }
+    $("sliceMsg").textContent = job.state === "waiting" ? "Waiting for the slicer…" : `${job.message || "Slicing"}…`;
+    $("sliceTime").textContent = job.elapsed ? `${Math.round(job.elapsed)} s` : "";
+    await new Promise((r) => setTimeout(r, 700));
+  }
+}
+$("sliceBtn").addEventListener("click", slice);
+$("sliceBtn2").addEventListener("click", () => { location.hash = `#p/${project.id}`; setTimeout(slice, 100); });
+
+// ---------------------------------------------------------------- views
+function setView(v) {
+  view = v;
+  $("tabPlate").classList.toggle("on", v === "plate");
+  $("tabPreview").classList.toggle("on", v === "preview");
+  $("plateUI").classList.toggle("hidden", v !== "plate");
+  $("previewUI").classList.toggle("hidden", v !== "preview");
+  modelGroup.visible = v === "plate";
+  previewGroup.visible = v === "preview";
+  if (v === "preview") { select(null); loadPreview(); }
+  requestRender();
+}
+$("tabPlate").addEventListener("click", () => (location.hash = `#p/${project.id}`));
+$("tabPreview").addEventListener("click", () => (location.hash = `#p/${project.id}/preview`));
+$("backBtn").addEventListener("click", () => (location.hash = ""));
+
+// ---------------------------------------------------------------- preview
+async function loadPreview() {
+  const has = !!project.slice;
+  $("noSlice").classList.toggle("hidden", has);
+  document.querySelector(".preview-panel").classList.toggle("hidden", !has);
+  $("legend").classList.toggle("hidden", !has);
+  if (!has) { previewGroup.clear(); preview = null; requestRender(); return; }
+  if (preview && preview.pid === project.id && preview.at === project.slice.at) return;
+  previewGroup.clear();
+  showStats();
+  try {
+    const buf = await (await api(`projects/${project.id}/preview`, { raw: true })).arrayBuffer();
+    preview = parsePreview(buf);
+    preview.pid = project.id;
+    preview.at = project.slice.at;
+    buildPreview();
+  } catch (e) {
+    toast("Couldn't load the preview: " + e.message, true);
+  }
+}
+
+function parsePreview(buf) {
+  const dv = new DataView(buf);
+  if (String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== "SSPV") throw new Error("unknown preview format");
+  const n = dv.getUint32(8, true), layers = dv.getUint32(12, true);
+  let o = 16;
+  const z = new Float32Array(buf.slice(o, o + layers * 4)); o += layers * 4;
+  const start = new Uint32Array(buf.slice(o, o + (layers + 1) * 4)); o += (layers + 1) * 4;
+  const pos = new Float32Array(buf.slice(o, o + n * 24)); o += n * 24;
+  const feat = new Uint8Array(buf.slice(o, o + n)); o += n;
+  const tool = new Uint8Array(buf.slice(o, o + n));
+  return { n, layers, z, start, pos, feat, tool };
+}
+
+function buildPreview() {
+  previewGroup.clear();
+  const p = preview;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.BufferAttribute(p.pos, 3));
+  geom.setAttribute("color", new THREE.BufferAttribute(new Float32Array(p.n * 6), 3));
+  p.geom = geom;
+  p.below = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ vertexColors: true, color: 0x8a8a8a }));
+  p.top = new THREE.LineSegments(geom, new THREE.LineBasicMaterial({ vertexColors: true }));
+  p.below.frustumCulled = p.top.frustumCulled = false;
+  previewGroup.add(p.below, p.top);
+  colorPreview();
+  const s = $("layerSlider");
+  s.max = Math.max(1, p.layers);
+  s.value = p.layers;
+  showLayer(p.layers);
+}
+
+function colorPreview() {
+  const p = preview;
+  if (!p) return;
+  const col = p.geom.getAttribute("color");
+  const arr = col.array;
+  const pal = (colorMode === "feature" ? FEATURE_COLORS : (project.settings.filaments || []).map((f, i) => f.color || SLOT_COLORS[i]))
+    .map((h) => new THREE.Color(h));
+  if (!pal.length) pal.push(new THREE.Color(SLOT_COLORS[0]));
+  const used = new Set();
+  for (let i = 0; i < p.n; i++) {
+    const k = colorMode === "feature" ? p.feat[i] : p.tool[i];
+    used.add(k);
+    const c = pal[k % pal.length];
+    const j = i * 6;
+    arr[j] = arr[j + 3] = c.r;
+    arr[j + 1] = arr[j + 4] = c.g;
+    arr[j + 2] = arr[j + 5] = c.b;
+  }
+  col.needsUpdate = true;
+  const lg = $("legend");
+  lg.innerHTML = "";
+  [...used].sort((a, b) => a - b).forEach((k) => {
+    const d = document.createElement("div");
+    const label = colorMode === "feature" ? FEATURES[k] : `${k + 1} · ${shortName((project.settings.filaments[k] || {}).name || "")}`;
+    d.innerHTML = `<span class="dot" style="background:#${pal[k % pal.length].getHexString()}"></span>${esc(label)}`;
+    lg.appendChild(d);
+  });
+  requestRender();
+}
+$("colorMode").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  colorMode = b.dataset.cm;
+  document.querySelectorAll("#colorMode button").forEach((x) => x.classList.toggle("on", x === b));
+  colorPreview();
+});
+
+function showLayer(k) {
+  const p = preview;
+  if (!p || !p.layers) return;
+  k = Math.max(1, Math.min(p.layers, k));
+  $("layerSlider").value = k;
+  const a = p.start[k - 1], b = p.start[k];
+  p.below.geometry.setDrawRange(0, a * 2);
+  // The top layer draws the same geometry over a narrower range, at full brightness.
+  if (!p.topGeom) {
+    p.topGeom = new THREE.BufferGeometry();
+    p.topGeom.setAttribute("position", p.geom.getAttribute("position"));
+    p.topGeom.setAttribute("color", p.geom.getAttribute("color"));
+    p.top.geometry = p.topGeom;
+  }
+  p.topGeom.setDrawRange(a * 2, (b - a) * 2);
+  $("layerLabel").textContent = `Layer ${k} of ${p.layers} · ${p.z[k - 1].toFixed(2)} mm`;
+  requestRender();
+}
+$("layerSlider").addEventListener("input", (e) => showLayer(+e.target.value));
+$("layerDown").addEventListener("click", () => showLayer(+$("layerSlider").value - 1));
+$("layerUp").addEventListener("click", () => showLayer(+$("layerSlider").value + 1));
+
+function showStats() {
+  const s = project.slice.summary;
+  const fil = (s.filaments || []).map((f) => {
+    const i = (f.slot || 1) - 1;
+    const meta = project.settings.filaments[i] || {};
+    return `<span><span class="dot" style="background:${esc(meta.color || SLOT_COLORS[i])}"></span>${esc(shortName(meta.name || "Filament " + (i + 1)))}: ${f.grams} g</span>`;
+  }).join("");
+  $("stats").innerHTML = `
+    <div class="stat"><div class="k">Print time</div><div class="v">${fmtTime(s.time)}</div></div>
+    <div class="stat"><div class="k">Filament</div><div class="v">${s.grams} g</div></div>
+    <div class="stat"><div class="k">Length</div><div class="v">${s.meters} m</div></div>
+    ${(s.filaments || []).length > 1 ? `<div class="stat wide">${fil}${s.filament_changes ? `<span class="muted">${s.filament_changes} filament changes</span>` : ""}</div>` : ""}`;
+  const w = project.slice.warnings || [];
+  $("warnings").classList.toggle("hidden", !w.length);
+  $("warnings").textContent = w.join(" · ");
+}
+
+async function gcodeBlob() {
+  const res = await api(`projects/${project.id}/gcode`, { raw: true });
+  const cd = res.headers.get("Content-Disposition") || "";
+  const name = (cd.match(/filename="([^"]+)"/) || [])[1] || "print.gcode";
+  return { blob: await res.blob(), name };
+}
+$("downloadBtn").addEventListener("click", async () => {
+  try {
+    const { blob, name } = await gcodeBlob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  } catch (e) { toast(e.message, true); }
+});
+$("savePrintsBtn").addEventListener("click", async () => {
+  try { const r = await api(`projects/${project.id}/save-to-prints`, { method: "POST" }); toast(`Saved to Prints as ${r.saved}`); }
+  catch (e) { toast(e.message, true); }
+});
+if (navigator.canShare && window.isSecureContext) {
+  $("shareBtn").classList.remove("hidden");
+  $("shareBtn").addEventListener("click", async () => {
+    try {
+      const { blob, name } = await gcodeBlob();
+      const file = new File([blob], name, { type: "text/plain" });
+      if (!navigator.canShare({ files: [file] })) throw new Error("This device can't share files");
+      await navigator.share({ files: [file], title: name });
+    } catch (e) { if (e.name !== "AbortError") toast(e.message, true); }
+  });
+}
+
+// ---------------------------------------------------------------- start
+window.addEventListener("pagehide", saveNow);
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });
+route();
