@@ -115,6 +115,7 @@
         <button data-mode="rotate">Rotate</button>
         <button data-mode="scale">Scale</button>
         <button data-mode="color">Filament</button>
+        <button data-mode="paint">Paint</button>
       </div>
       <div class="mode-body" data-for="move">
         <div class="fields">
@@ -148,6 +149,16 @@
       <div class="mode-body hidden" data-for="color">
         <div class="slots" id="objSlots"></div>
         <p class="hint">Choose which filament prints this model. Add filaments in print settings.</p>
+      </div>
+      <div class="mode-body hidden" data-for="paint">
+        <div class="switch-row"><span>Paint</span>
+          <span class="seg mini" id="paintLayerSeg"><button data-v="supports" class="on">Supports</button><button data-v="seam">Seam</button></span></div>
+        <div class="switch-row"><span>Brush</span>
+          <span class="seg mini" id="paintToolSeg"><button data-v="1" class="on">Add</button><button data-v="2">Block</button><button data-v="0">Erase</button></span></div>
+        <label class="brush-row">Brush size <span class="val" id="brushVal"></span>
+          <input type="range" id="brushSize" min="1" max="30" step="1"></label>
+        <p class="hint" id="paintHint"></p>
+        <div class="row-btns"><button class="btn" id="paintClear">Clear</button></div>
       </div>
       <div class="row-btns end">
         <button class="btn" id="dupBtn">Duplicate</button>
@@ -213,7 +224,7 @@
         <label>Walls <span class="val" id="wallsVal"></span>
           <input type="range" id="walls" min="1" max="8" step="1"></label>
         <div class="switch-row"><span>Supports</span>
-          <span class="seg mini" id="supSeg"><button data-v="off">Off</button><button data-v="tree(auto)">Tree</button><button data-v="normal(auto)">Normal</button></span></div>
+          <span class="seg mini" id="supSeg"><button data-v="off">Off</button><button data-v="tree(manual)">Painted</button><button data-v="tree(auto)">Tree</button><button data-v="normal(auto)">Normal</button></span></div>
         <div class="switch-row"><span>Brim</span>
           <span class="seg mini" id="brimSeg"><button data-v="auto_brim">Auto</button><button data-v="no_brim">None</button><button data-v="outer_only">Outer</button></span></div>
       </div>

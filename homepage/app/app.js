@@ -553,6 +553,7 @@ function select(id) {
   $("objectPanel").classList.toggle("hidden", !id);
   $("plateBar").classList.toggle("hidden", !!id);
   if (id) fillPanel();
+  else if (mode === "paint") { savePaintSoon.flush(); refreshOverlays(); }
   requestRender();
 }
 function fillPanel() {
@@ -577,7 +578,10 @@ function fillPanel() {
   setMode(mode);
 }
 function setMode(m) {
+  const was = mode;
   mode = m;
+  if (m === "paint" && selected) enterPaint();
+  else if (was === "paint") leavePaint();
   document.querySelectorAll("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
   document.querySelectorAll("#objectPanel .mode-body").forEach((b) => b.classList.toggle("hidden", b.dataset.for !== m));
 }
@@ -632,11 +636,17 @@ document.querySelectorAll("[data-scale]").forEach((b) => b.addEventListener("cli
   if (!m) return;
   setScale(b.dataset.scale === "reset" ? 1 : m.scale.x * parseFloat(b.dataset.scale));
 }));
-$("dupBtn").addEventListener("click", () => {
+$("dupBtn").addEventListener("click", async () => {
   const o = objById(selected);
   if (!o) return;
+  await savePaintNow();             // the server copies the saved paint to the copy
   const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (x) => x.toString(16).padStart(2, "0")).join("");
   const copy = { ...JSON.parse(JSON.stringify(o)), id, copy_of: o.id, name: o.name };
+  if (paintData.has(o.id)) {
+    const src = paintData.get(o.id), dst = paintOf(id);
+    for (const layer of ["supports", "seam"]) for (const [t, n] of src[layer]) dst[layer].set(t, JSON.parse(JSON.stringify(n)));
+    dst.loaded = true;
+  }
   project.objects.push(copy);
   const src = models.get(o.id);
   const mesh = new THREE.Mesh(src.geometry, src.material.clone());
@@ -686,6 +696,7 @@ $("viewport").addEventListener("pointerdown", (ev) => {
   if (view !== "plate") return;
   if (pointers.size > 1) {           // second finger: hand over to view controls
     if (drag) { drag = null; controls.enabled = true; }
+    if (stroke) { stroke = null; controls.enabled = true; savePaintSoon(); }
     tap = null;
     return;
   }
@@ -693,6 +704,16 @@ $("viewport").addEventListener("pointerdown", (ev) => {
   const hit = hitModel(ev);
   if (hit && layFlatArmed && hit.object.userData.id === selected) {
     layFlat(hit);
+    tap = null;
+    ev.stopPropagation();
+    return;
+  }
+  if (hit && ev.button === 0 && mode === "paint" && selected) {
+    const id = hit.object.userData.id;
+    if (id !== selected) { select(id); tap = null; ev.stopPropagation(); return; }
+    stroke = { id, x: ev.clientX, y: ev.clientY };
+    controls.enabled = false;
+    loadPaint(id).then(() => brushAt(hit.object, hit.point));
     tap = null;
     ev.stopPropagation();
     return;
@@ -710,6 +731,18 @@ $("viewport").addEventListener("pointerdown", (ev) => {
 
 window.addEventListener("pointermove", (ev) => {
   if (pointers.has(ev.pointerId)) pointers.set(ev.pointerId, ev);
+  if (stroke && view === "plate") {
+    const mesh = models.get(stroke.id);
+    const dist = Math.hypot(ev.clientX - stroke.x, ev.clientY - stroke.y);
+    const steps = Math.max(1, Math.ceil(dist / 6));        // fill in between fast finger moves
+    for (let i = 1; i <= steps; i++) {
+      const x = stroke.x + (ev.clientX - stroke.x) * i / steps, y = stroke.y + (ev.clientY - stroke.y) * i / steps;
+      const hit = hitModel({ clientX: x, clientY: y });
+      if (hit && hit.object === mesh) brushAt(mesh, hit.point);
+    }
+    stroke.x = ev.clientX; stroke.y = ev.clientY;
+    return;
+  }
   if (!drag || view !== "plate") return;
   const p = planePoint(ev, drag.z);
   const m = models.get(drag.id);
@@ -725,6 +758,7 @@ window.addEventListener("pointerup", endPointer);
 window.addEventListener("pointercancel", endPointer);
 function endPointer(ev) {
   pointers.delete(ev.pointerId);
+  if (stroke) { stroke = null; controls.enabled = true; savePaintSoon(); supportsForPaint(); }
   if (drag) {
     const d = drag;
     drag = null;
@@ -751,6 +785,247 @@ function layFlat(hit) {
   fillPanel();
   toast("Laid flat on that face");
 }
+
+// ---------------------------------------------------------------- painting supports and seams
+// Paint is kept per model triangle in OrcaSlicer's own format, so the server can hand it to the
+// slicer as is. A node is a state (0 nothing, 1 add, 2 block) or, for a triangle split into four
+// smaller ones, an array [corner a, corner b, corner c, middle] - the same split OrcaSlicer's
+// TriangleSelector makes. Codes are hex strings: "4" add, "8" block, "3" marks a split.
+const PAINT_COLORS = { 1: new THREE.Color(0x3b8cff), 2: new THREE.Color(0xe5534b) };
+const paintData = new Map();        // object id -> { supports: Map, seam: Map, dirty }
+const paintUI = { layer: "supports", state: 1, size: +(localStorage.getItem("slicerStationBrush") || 4) };
+let stroke = null;
+
+function encodePaint(node) {
+  const nib = [];
+  (function ser(n) {
+    if (typeof n === "number") { nib.push(n << 2); return; }
+    nib.push(3);
+    for (let k = 3; k >= 0; k--) ser(n[k]);
+  })(node);
+  return nib.reverse().map((v) => v.toString(16).toUpperCase()).join("");
+}
+function decodePaint(code) {
+  const nib = [...code].reverse().map((ch) => parseInt(ch, 16));
+  let i = 0;
+  const read = () => {
+    const v = nib[i++];
+    if (v === undefined) return 0;
+    if (v === 3) { const c3 = read(), c2 = read(), c1 = read(), c0 = read(); return [c0, c1, c2, c3]; }
+    if ((v & 3) !== 0) return 0;                  // other kinds of split: not written by this app
+    if ((v >> 2) === 3) { i++; return 0; }        // colour states: not used for supports/seams
+    return v >> 2;
+  };
+  return read();
+}
+
+function triInfo(geom) {
+  if (geom.userData.tri) return geom.userData.tri;
+  const p = geom.attributes.position.array, n = p.length / 9;
+  const c = new Float32Array(n * 3), r = new Float32Array(n), nm = new Float32Array(n * 3);
+  for (let t = 0; t < n; t++) {
+    const o = t * 9;
+    const cx = (p[o] + p[o + 3] + p[o + 6]) / 3, cy = (p[o + 1] + p[o + 4] + p[o + 7]) / 3, cz = (p[o + 2] + p[o + 5] + p[o + 8]) / 3;
+    c[t * 3] = cx; c[t * 3 + 1] = cy; c[t * 3 + 2] = cz;
+    let m = 0;
+    for (let k = 0; k < 9; k += 3) m = Math.max(m, (p[o + k] - cx) ** 2 + (p[o + k + 1] - cy) ** 2 + (p[o + k + 2] - cz) ** 2);
+    r[t] = Math.sqrt(m);
+    const ux = p[o + 3] - p[o], uy = p[o + 4] - p[o + 1], uz = p[o + 5] - p[o + 2];
+    const vx = p[o + 6] - p[o], vy = p[o + 7] - p[o + 1], vz = p[o + 8] - p[o + 2];
+    nm[t * 3] = uy * vz - uz * vy; nm[t * 3 + 1] = uz * vx - ux * vz; nm[t * 3 + 2] = ux * vy - uy * vx;
+  }
+  return (geom.userData.tri = { c, r, nm, n });
+}
+
+const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+function paintNode(node, a, b, c, P, r, state, minR) {
+  if (node === state) return node;
+  const cx = (a[0] + b[0] + c[0]) / 3, cy = (a[1] + b[1] + c[1]) / 3, cz = (a[2] + b[2] + c[2]) / 3;
+  const br = Math.sqrt(Math.max((a[0] - cx) ** 2 + (a[1] - cy) ** 2 + (a[2] - cz) ** 2,
+    (b[0] - cx) ** 2 + (b[1] - cy) ** 2 + (b[2] - cz) ** 2, (c[0] - cx) ** 2 + (c[1] - cy) ** 2 + (c[2] - cz) ** 2));
+  const d = Math.sqrt((P[0] - cx) ** 2 + (P[1] - cy) ** 2 + (P[2] - cz) ** 2);
+  if (d - br > r) return node;                    // brush misses it
+  if (d + br <= r) return state;                  // brush covers it
+  if (br < minR) return d <= r ? state : node;    // small enough: go by its centre
+  const kids = typeof node === "number" ? [node, node, node, node] : node.slice();
+  const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+  kids[0] = paintNode(kids[0], a, ab, ca, P, r, state, minR);
+  kids[1] = paintNode(kids[1], ab, b, bc, P, r, state, minR);
+  kids[2] = paintNode(kids[2], bc, c, ca, P, r, state, minR);
+  kids[3] = paintNode(kids[3], ab, bc, ca, P, r, state, minR);
+  if (typeof kids[0] === "number" && kids.every((k) => k === kids[0])) return kids[0];
+  return kids;
+}
+
+function paintOf(id) {
+  let d = paintData.get(id);
+  if (!d) { d = { supports: new Map(), seam: new Map(), loaded: false, dirty: false }; paintData.set(id, d); }
+  return d;
+}
+async function loadPaint(id) {
+  const d = paintOf(id), o = objById(id);
+  if (d.loaded) return d;
+  d.loaded = true;
+  if (o && o.painted) {
+    try {
+      const data = await api(`projects/${project.id}/paint/${id}`);
+      for (const layer of ["supports", "seam"])
+        for (const [t, code] of Object.entries(data[layer] || {})) {
+          const n = decodePaint(code);
+          if (n) d[layer].set(+t, n);
+        }
+    } catch (e) { toast(e.message, true); }
+  }
+  return d;
+}
+
+function brushAt(mesh, worldPoint) {
+  const d = paintOf(mesh.userData.id), layer = d[paintUI.layer];
+  const P = mesh.worldToLocal(worldPoint.clone()).toArray();
+  const s = (Math.abs(mesh.scale.x) + Math.abs(mesh.scale.y) + Math.abs(mesh.scale.z)) / 3 || 1;
+  const r = paintUI.size / 2 / s;
+  const minR = Math.max(0.3 / s, r / 5);
+  const cam = mesh.worldToLocal(camera.position.clone());
+  const T = triInfo(mesh.geometry), p = mesh.geometry.attributes.position.array;
+  let changedAny = false;
+  for (let t = 0; t < T.n; t++) {
+    const cx = T.c[t * 3], cy = T.c[t * 3 + 1], cz = T.c[t * 3 + 2];
+    const dist = Math.sqrt((P[0] - cx) ** 2 + (P[1] - cy) ** 2 + (P[2] - cz) ** 2);
+    if (dist - T.r[t] > r) continue;
+    // only the side facing you
+    if ((cam.x - cx) * T.nm[t * 3] + (cam.y - cy) * T.nm[t * 3 + 1] + (cam.z - cz) * T.nm[t * 3 + 2] <= 0) continue;
+    const o = t * 9;
+    const old = layer.get(t) || 0;
+    const nn = paintNode(old, [p[o], p[o + 1], p[o + 2]], [p[o + 3], p[o + 4], p[o + 5]], [p[o + 6], p[o + 7], p[o + 8]],
+      P, r, paintUI.state, minR);
+    if (nn !== old) {
+      changedAny = true;
+      if (nn === 0) layer.delete(t); else layer.set(t, nn);
+    }
+  }
+  if (changedAny) { d.dirty = true; overlaySoon(mesh); }
+}
+
+let overlayQueued = new Set();
+function overlaySoon(mesh) {
+  if (!overlayQueued.size) requestAnimationFrame(() => { for (const m of overlayQueued) buildOverlay(m); overlayQueued = new Set(); requestRender(); });
+  overlayQueued.add(mesh);
+}
+function buildOverlay(mesh) {
+  const d = paintData.get(mesh.userData.id);
+  let ov = mesh.userData.overlay;
+  if (ov) { mesh.remove(ov); ov.geometry.dispose(); mesh.userData.overlay = null; }
+  if (!d || mode !== "paint" || !selected) return;
+  const layer = d[paintUI.layer];
+  if (!layer.size) return;
+  const p = mesh.geometry.attributes.position.array;
+  const pos = [], col = [];
+  const emit = (n, a, b, c) => {
+    if (typeof n === "number") {
+      if (!n) return;
+      const k = PAINT_COLORS[n];
+      pos.push(...a, ...b, ...c);
+      for (let i = 0; i < 3; i++) col.push(k.r, k.g, k.b);
+      return;
+    }
+    const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+    emit(n[0], a, ab, ca); emit(n[1], ab, b, bc); emit(n[2], bc, c, ca); emit(n[3], ab, bc, ca);
+  };
+  for (const [t, n] of layer) {
+    const o = t * 9;
+    emit(n, [p[o], p[o + 1], p[o + 2]], [p[o + 3], p[o + 4], p[o + 5]], [p[o + 6], p[o + 7], p[o + 8]]);
+  }
+  if (!pos.length) return;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  ov = new THREE.Mesh(g, overlayMaterial);
+  ov.raycast = () => {};                      // taps go to the model itself
+  mesh.add(ov);
+  mesh.userData.overlay = ov;
+}
+const overlayMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true,
+  polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+function refreshOverlays() { for (const m of models.values()) buildOverlay(m); requestRender(); }
+
+function paintCodes(id) {
+  const d = paintData.get(id), out = {};
+  for (const layer of ["supports", "seam"]) {
+    const m = {};
+    for (const [t, n] of d[layer]) m[t] = encodePaint(n);
+    if (Object.keys(m).length) out[layer] = m;
+  }
+  return out;
+}
+async function savePaint(id) {
+  const d = paintData.get(id), o = objById(id);
+  if (!d || !d.dirty || !o || !project) return;
+  d.dirty = false;
+  const body = paintCodes(id);
+  try {
+    const r = await api(`projects/${project.id}/paint/${id}`, { method: "PUT", json: body });
+    o.painted = r.painted;
+    project.slice = null;
+    updateStatus();
+  } catch (e) { d.dirty = true; toast(e.message, true); }
+}
+const savePaintSoon = debounce(() => { for (const id of paintData.keys()) savePaint(id); }, 800);
+async function savePaintNow() { for (const id of [...paintData.keys()]) await savePaint(id); }
+
+// Painting "add supports" while supports are off: switch to "Painted" so the blue areas get supports.
+function supportsForPaint() {
+  if (paintUI.layer !== "supports" || paintUI.state !== 1) return;
+  const ov = project.settings.overrides || {};
+  const on = ov.supports !== undefined && ov.supports !== null ? ov.supports : printerInfo?.process?.supports;
+  if (on) return;
+  project.settings.overrides = { ...ov, support_type: "tree(manual)" };
+  setOverride("supports", true);
+  toast("Supports set to “Painted”: only the blue areas get supports.", false, 4500);
+}
+
+function paintHint() {
+  const sup = paintUI.layer === "supports";
+  $("paintHint").textContent = sup
+    ? "Blue: always put supports here. Red: never put supports here. With supports set to “Painted”, only blue areas get supports."
+    : "Blue: put the seam (where each layer starts and ends) here. Red: keep the seam away.";
+  $("paintHint").textContent += " Paint with one finger; turn the view with two.";
+}
+function renderPaintUI() {
+  $("brushSize").value = paintUI.size;
+  $("brushVal").textContent = `${paintUI.size} mm`;
+  document.querySelectorAll("#paintLayerSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === paintUI.layer));
+  document.querySelectorAll("#paintToolSeg button").forEach((b) => b.classList.toggle("on", +b.dataset.v === paintUI.state));
+  paintHint();
+}
+async function enterPaint() {
+  renderPaintUI();
+  if (selected) await loadPaint(selected);
+  for (const o of project.objects) if (o.painted) loadPaint(o.id).then(refreshOverlays);
+  refreshOverlays();
+}
+function leavePaint() {
+  stroke = null;
+  savePaintSoon.flush();
+  refreshOverlays();
+}
+$("paintLayerSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; paintUI.layer = b.dataset.v; renderPaintUI(); refreshOverlays(); });
+$("paintToolSeg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; paintUI.state = +b.dataset.v; renderPaintUI(); });
+$("brushSize").addEventListener("input", () => {
+  paintUI.size = +$("brushSize").value;
+  localStorage.setItem("slicerStationBrush", paintUI.size);
+  renderPaintUI();
+});
+$("paintClear").addEventListener("click", () => {
+  if (!selected) return;
+  const d = paintOf(selected);
+  if (!d[paintUI.layer].size) return;
+  if (!confirm(`Clear all ${paintUI.layer === "supports" ? "support" : "seam"} paint on this model?`)) return;
+  d[paintUI.layer].clear();
+  d.dirty = true;
+  savePaintSoon();
+  refreshOverlays();
+});
 
 // ---------------------------------------------------------------- snapshots
 let snapRenderer = null;
@@ -887,7 +1162,8 @@ function renderQuick() {
   $("lh").value = lh; $("lhVal").textContent = `${lh.toFixed(2)} mm`;
   const inf = +val("infill"); $("infill").value = inf; $("infillVal").textContent = `${inf}%`;
   const w = +val("walls"); $("walls").value = w; $("wallsVal").textContent = w;
-  const sup = val("supports") ? (val("support_type") || "tree(auto)") : "off";
+  let sup = val("supports") ? (val("support_type") || "tree(auto)") : "off";
+  if (sup.includes("(manual)")) sup = "tree(manual)";
   document.querySelectorAll("#supSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === sup));
   const brim = val("brim");
   document.querySelectorAll("#brimSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === brim));
@@ -971,6 +1247,7 @@ async function slice() {
   if (checkBounds()) { updateStatus(); return toast("Move the red models onto the plate first.", true); }
   select(null);
   save.flush();
+  await savePaintNow();
   await new Promise((r) => setTimeout(r, 50));
   let thumbnail = null;
   try { const b = await snapshot(144); if (b) thumbnail = await blobToDataURL(b); } catch (e) {}

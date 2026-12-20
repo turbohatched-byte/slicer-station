@@ -92,9 +92,15 @@ log in with your `.env` user and password. It works like a phone slicer:
    slot feeds each filament, whether to level the bed and which plate side
    (Textured A / Smooth B), then **Start print** or **Upload only**. The status
    line shows what the printer is doing. Plates sliced for another printer are
-   refused.
+   refused. The printer card (also on the home page) has **Pause/Resume**,
+   **Stop** and a live **camera** view.
+6. **Paint**: tap a model, choose *Paint*, then *Supports* or *Seam* and
+   *Add*, *Block* or *Erase*, and draw on the model with one finger (two
+   fingers still turn the view). Painting "add supports" switches supports to
+   *Painted*, so only the painted areas get supports. *Clear* removes the
+   paint of the selected model.
 
-Not in this first version: painting supports/seams and several plates. Share and "Add to home screen"
+Not yet: several plates in one project. Share and "Add to home screen"
 as an app need HTTPS; over plain http use Download or Save to Prints.
 
 ## 5. Connect the printer (once per slicer)

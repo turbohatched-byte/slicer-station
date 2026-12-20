@@ -188,6 +188,72 @@ def transform(verts, m):
 
 # ---- OrcaSlicer command line ----------------------------------------------
 
+PAINT_RE = re.compile(r"[0-9A-F]{1,20000}")
+
+
+def write_3mf(path, objects):
+    """A plain 3MF for OrcaSlicer: one object per (name, vertices, paint, filament number), vertices
+    already on the plate.
+
+    paint = {"supports": {triangle index: code}, "seam": {...}} with OrcaSlicer's own
+    per-triangle codes (hex, as its TriangleSelector writes them: "4" add, "8" block,
+    longer codes for triangles split into smaller painted pieces).
+    Shared corners are merged so the mesh stays closed, as when OrcaSlicer reads an STL.
+    """
+    parts = ['<?xml version="1.0" encoding="UTF-8"?>\n'
+             '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
+             '<resources>\n']
+    for n, (name, verts, paint, _slot) in enumerate(objects, start=1):
+        sup = (paint or {}).get("supports") or {}
+        seam = (paint or {}).get("seam") or {}
+        index, vout, tout = {}, [], []
+        for t in range(len(verts) // 9):
+            ids = []
+            for k in range(3):
+                key = tuple(verts[t * 9 + k * 3: t * 9 + k * 3 + 3])
+                i = index.get(key)
+                if i is None:
+                    i = index[key] = len(index)
+                    vout.append('<vertex x="%.6g" y="%.6g" z="%.6g"/>' % key)
+                ids.append(i)
+            if len(set(ids)) < 3:
+                continue                   # a triangle with no area
+            attrs = ""
+            code = sup.get(str(t))
+            if code and PAINT_RE.fullmatch(code):
+                attrs += f' paint_supports="{code}"'
+            code = seam.get(str(t))
+            if code and PAINT_RE.fullmatch(code):
+                attrs += f' paint_seam="{code}"'
+            tout.append(f'<triangle v1="{ids[0]}" v2="{ids[1]}" v3="{ids[2]}"{attrs}/>')
+        safe = re.sub(r'[<>&"]', "", name)[:80]
+        parts.append(f'<object id="{n}" name="{safe}" type="model"><mesh><vertices>\n')
+        parts.append("\n".join(vout))
+        parts.append("\n</vertices><triangles>\n")
+        parts.append("\n".join(tout))
+        parts.append("\n</triangles></mesh></object>\n")
+    parts.append("</resources>\n<build>\n")
+    for n in range(1, len(objects) + 1):
+        parts.append(f'<item objectid="{n}"/>\n')
+    parts.append("</build>\n</model>\n")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml",
+                   '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                   '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        z.writestr("_rels/.rels",
+                   '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Target="/3D/3dmodel.model" Id="rel0" '
+                   'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+        z.writestr("3D/3dmodel.model", "".join(parts))
+        # which filament each object uses (the command line can't set this for a 3MF)
+        cfg = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n']
+        for n, obj in enumerate(objects, start=1):
+            cfg.append(f'<object id="{n}"><metadata key="extruder" value="{int(obj[3])}"/></object>\n')
+        cfg.append("</config>\n")
+        z.writestr("Metadata/model_settings.config", "".join(cfg))
+
+
 def run_orca(args, cwd, timeout=600):
     cmd = [ORCA, "--datadir", DATADIR] + args
     log("orca", " ".join(a if len(a) < 80 else a[:77] + "..." for a in args))
@@ -473,7 +539,7 @@ PROCESS_KEYS = {
     "infill": ("sparse_infill_density", lambda v: f"{max(0, min(100, int(float(v))))}%"),
     "walls": ("wall_loops", lambda v: str(max(1, min(20, int(float(v)))))),
     "supports": ("enable_support", lambda v: "1" if v else "0"),
-    "support_type": ("support_type", lambda v: v if v in ("normal(auto)", "tree(auto)") else "tree(auto)"),
+    "support_type": ("support_type", lambda v: v if v in ("normal(auto)", "tree(auto)", "normal(manual)", "tree(manual)") else "tree(auto)"),
     "brim": ("brim_type", lambda v: v if v in ("auto_brim", "no_brim", "outer_only") else "auto_brim"),
 }
 
@@ -826,6 +892,38 @@ def repair_settings(s):
     return s
 
 
+def paint_path(pid, oid):
+    if not re.fullmatch(r"[a-f0-9]{10}", oid or ""):
+        raise KeyError(oid)
+    return os.path.join(pdir(pid), "paint", oid + ".json")
+
+
+def load_paint(pid, oid):
+    try:
+        with open(paint_path(pid, oid)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def clean_paint(data):
+    """Keep only {"supports"|"seam": {triangle index: OrcaSlicer code}}."""
+    out = {}
+    for layer in ("supports", "seam"):
+        items = (data or {}).get(layer) or {}
+        if not isinstance(items, dict):
+            raise ValueError("Bad paint data")
+        good = {}
+        for k, v in items.items():
+            if not (isinstance(k, str) and k.isdigit() and isinstance(v, str) and PAINT_RE.fullmatch(v)):
+                raise ValueError("Bad paint data")
+            if v.strip("0"):
+                good[k] = v
+        if good:
+            out[layer] = good
+    return out
+
+
 def list_projects():
     out = []
     if not os.path.isdir(PROJECTS):
@@ -946,24 +1044,34 @@ def slice_job(pid, job, thumb_png):
             work = os.path.join(base, "slice-work")
             shutil.rmtree(work, ignore_errors=True)
             os.makedirs(os.path.join(work, "out"))
-            files, slots = [], []
+            files, slots, painted = [], [], []
             nslots = max(1, len(project["settings"].get("filaments") or []))
+            use_3mf = any(o.get("painted") for o in project["objects"])
             for i, obj in enumerate(project["objects"]):
                 if obj.get("position") is None:
                     raise ValueError(f"“{obj['name']}” has no place on the plate yet")
                 with open(os.path.join(base, "meshes", obj["mesh"]), "rb") as f:
                     verts = read_stl(f.read())
                 baked = transform(verts, matrix(obj["position"], obj["quaternion"], obj["scale"]))
-                fn = f"{i + 1:02d}_{safe_file(obj['name'])}.stl"
-                write_stl(os.path.join(work, fn), baked)
-                files.append(fn)
-                slots.append(str(min(int(obj.get("slot", 0)), nslots - 1) + 1))
+                slot = min(int(obj.get("slot", 0)), nslots - 1) + 1
+                if use_3mf:
+                    painted.append((obj["name"], baked, load_paint(pid, obj["id"]), slot))
+                else:
+                    fn = f"{i + 1:02d}_{safe_file(obj['name'])}.stl"
+                    write_stl(os.path.join(work, fn), baked)
+                    files.append(fn)
+                    slots.append(str(slot))
 
             job["message"] = "Slicing"
             m, p, fils = app_presets(project["settings"])
-            args = ["--load-settings", f"{m};{p}", "--load-filaments", ";".join(fils),
-                    "--load-filament-ids", ",".join(slots), "--arrange", "0", "--orient", "0",
-                    "--slice", "0", "--export-statistics", "--outputdir", os.path.join(work, "out")] + files
+            args = ["--load-settings", f"{m};{p}", "--load-filaments", ";".join(fils)]
+            if use_3mf:   # painted supports/seams travel inside a 3MF, which also names each object's filament
+                write_3mf(os.path.join(work, "plate.3mf"), painted)
+                files = ["plate.3mf"]
+            else:
+                args += ["--load-filament-ids", ",".join(slots)]
+            args += ["--arrange", "0", "--orient", "0", "--slice", "0", "--export-statistics",
+                     "--outputdir", os.path.join(work, "out")] + files
             proc, result = run_orca(args, work, timeout=SLICE_TIMEOUT)
             gcode = os.path.join(work, "out", "plate_1.gcode")
             if result.get("return_code", proc.returncode) != 0 or not os.path.exists(gcode):
@@ -1326,12 +1434,22 @@ class Handler(BaseHTTPRequestHandler):
                                 cur = by_id[o["id"]]
                             elif o.get("copy_of") in by_id and re.fullmatch(r"[a-f0-9]{10}", o.get("id") or ""):
                                 cur = dict(by_id[o["copy_of"]], id=o["id"])   # a copy shares the mesh file
+                                if cur.get("painted"):
+                                    os.makedirs(os.path.join(base, "paint"), exist_ok=True)
+                                    shutil.copyfile(paint_path(pid, o["copy_of"]), paint_path(pid, o["id"]))
                             else:
                                 continue
                             for k in ("position", "quaternion", "scale", "slot", "name"):
                                 if k in o:
                                     cur[k] = o[k]
                             new.append(cur)
+                        keep = {o["id"] for o in new}
+                        for old in by_id:
+                            if old not in keep:
+                                try:
+                                    os.remove(paint_path(pid, old))
+                                except OSError:
+                                    pass
                         in_use = {o["mesh"] for o in new}
                         for old in by_id.values():
                             if old["mesh"] not in in_use:
@@ -1358,6 +1476,9 @@ class Handler(BaseHTTPRequestHandler):
                                 dirs_exist_ok=True)
                 if os.path.exists(os.path.join(base, "thumb.png")):
                     shutil.copy2(os.path.join(base, "thumb.png"), os.path.join(PROJECTS, copy["id"], "thumb.png"))
+                if os.path.isdir(os.path.join(base, "paint")):
+                    shutil.copytree(os.path.join(base, "paint"), os.path.join(PROJECTS, copy["id"], "paint"),
+                                    dirs_exist_ok=True)
                 copy["objects"], copy["settings"] = src["objects"], src["settings"]
                 save_project(copy)
                 return self.send_json(200, copy)
@@ -1368,6 +1489,29 @@ class Handler(BaseHTTPRequestHandler):
                     project = load_project(pid)
                     added = add_models(project, name, data)
                 return self.send_json(200, {"added": added, "project": load_project(pid)})
+            if sub == "paint" and len(parts) == 4:
+                oid = parts[3]
+                if method == "GET":
+                    return self.send_json(200, load_paint(pid, oid))
+                if method == "PUT":
+                    paint = clean_paint(json.loads(self.body(64 * 1024 * 1024) or b"{}"))
+                    with project_lock(pid):
+                        project = load_project(pid)
+                        obj = next((o for o in project["objects"] if o["id"] == oid), None)
+                        if obj is None:
+                            raise KeyError(oid)
+                        path = paint_path(pid, oid)
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        if paint:
+                            with open(path + ".tmp", "w") as f:
+                                json.dump(paint, f, separators=(",", ":"))
+                            os.replace(path + ".tmp", path)
+                        elif os.path.exists(path):
+                            os.remove(path)
+                        obj["painted"] = bool(paint)
+                        project["slice"] = None
+                        save_project(project)
+                    return self.send_json(200, {"painted": bool(paint)})
             if sub == "mesh" and method == "GET" and len(parts) == 4:  # meshes never change, so they can be cached
                 fn = os.path.basename(parts[3])
                 return self.send_file(os.path.join(base, "meshes", fn), "model/stl", cache=True)

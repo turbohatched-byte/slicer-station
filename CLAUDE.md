@@ -96,6 +96,16 @@ a simple home page, so they can slice from any device and send prints to their
     allows few viewers and is reported to hang when overloaded. Logs mask ?auth=.
     User's CC2 is at 10.0.0.225. Tested against a fake printer here, then
     CONFIRMED WORKING on the real CC2 (2026-12-20): sent from the iPad and printing.
+  - Paint supports / seams: "Paint" mode in the editor paints triangles with a
+    sphere brush (Add / Block / Erase). Saved per object in
+    `data/app/projects/<id>/paint/<oid>.json` as OrcaSlicer TriangleSelector
+    codes (leaf = state<<2: "4" add, "8" block; split nibble 3, children
+    written reversed). A project with painted objects slices from a generated
+    `plate.3mf` (`paint_supports` / `paint_seam` triangle attributes, filament
+    per object in Metadata/model_settings.config) because the CLI refuses
+    `--load-filament-ids` with a 3MF. "Painted" supports = `tree(manual)`
+    (only painted areas). Tested here with the CLI and Playwright, not yet on
+    the user's iPad.
 
 ## Known status / risks
 - Elegoo Slicer black screen: newer selkies uses labwc and reads
