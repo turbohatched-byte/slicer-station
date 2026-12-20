@@ -39,6 +39,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import elegoo
 from camera import camera, CameraError
 from opc import read_opc
+from threemf import Bad3MF, read_3mf
 
 # ---- settings --------------------------------------------------------------
 
@@ -192,22 +193,23 @@ PAINT_RE = re.compile(r"[0-9A-F]{1,20000}")
 
 
 def write_3mf(path, objects):
-    """A plain 3MF for OrcaSlicer: one object per (name, vertices, paint, filament number), vertices
-    already on the plate.
+    """A plain 3MF for OrcaSlicer, vertices already on the plate. Each object is a dict:
+    name, verts (9 floats per triangle), paint, slot (filament number, 1-based) and parts:
+    None, or [(triangle count, filament number)] in triangle order for a model made of
+    parts in different filaments (from a multi-colour 3MF). Parts become OrcaSlicer parts.
 
     paint = {"supports": {triangle index: code}, "seam": {...}} with OrcaSlicer's own
     per-triangle codes (hex, as its TriangleSelector writes them: "4" add, "8" block,
     longer codes for triangles split into smaller painted pieces).
     Shared corners are merged so the mesh stays closed, as when OrcaSlicer reads an STL.
     """
-    parts = ['<?xml version="1.0" encoding="UTF-8"?>\n'
-             '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
-             '<resources>\n']
-    for n, (name, verts, paint, _slot) in enumerate(objects, start=1):
-        sup = (paint or {}).get("supports") or {}
-        seam = (paint or {}).get("seam") or {}
+    out = ['<?xml version="1.0" encoding="UTF-8"?>\n'
+           '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
+           '<resources>\n']
+
+    def mesh(verts, first, count, sup, seam):
         index, vout, tout = {}, [], []
-        for t in range(len(verts) // 9):
+        for t in range(first, first + count):
             ids = []
             for k in range(3):
                 key = tuple(verts[t * 9 + k * 3: t * 9 + k * 3 + 3])
@@ -226,16 +228,38 @@ def write_3mf(path, objects):
             if code and PAINT_RE.fullmatch(code):
                 attrs += f' paint_seam="{code}"'
             tout.append(f'<triangle v1="{ids[0]}" v2="{ids[1]}" v3="{ids[2]}"{attrs}/>')
-        safe = re.sub(r'[<>&"]', "", name)[:80]
-        parts.append(f'<object id="{n}" name="{safe}" type="model"><mesh><vertices>\n')
-        parts.append("\n".join(vout))
-        parts.append("\n</vertices><triangles>\n")
-        parts.append("\n".join(tout))
-        parts.append("\n</triangles></mesh></object>\n")
-    parts.append("</resources>\n<build>\n")
-    for n in range(1, len(objects) + 1):
-        parts.append(f'<item objectid="{n}"/>\n')
-    parts.append("</build>\n</model>\n")
+        return "<mesh><vertices>\n" + "\n".join(vout) + "\n</vertices><triangles>\n" + "\n".join(tout) + "\n</triangles></mesh>"
+
+    next_id = 1
+    top = []        # (object id, slot, [(part id, slot)])
+    for obj in objects:
+        verts, paint = obj["verts"], obj.get("paint") or {}
+        sup, seam = paint.get("supports") or {}, paint.get("seam") or {}
+        ntri = len(verts) // 9
+        safe = re.sub(r'[<>&"]', "", obj["name"])[:80]
+        parts = obj.get("parts")
+        if parts and len(parts) > 1 and sum(n for n, _ in parts) == ntri:
+            ids, first = [], 0
+            for n, slot in parts:
+                pid = next_id
+                next_id += 1
+                out.append(f'<object id="{pid}" type="model">{mesh(verts, first, n, sup, seam)}</object>\n')
+                ids.append((pid, slot))
+                first += n
+            oid = next_id
+            next_id += 1
+            out.append(f'<object id="{oid}" name="{safe}" type="model"><components>'
+                       + "".join(f'<component objectid="{pid}"/>' for pid, _ in ids) + "</components></object>\n")
+            top.append((oid, obj["slot"], ids))
+        else:
+            oid = next_id
+            next_id += 1
+            out.append(f'<object id="{oid}" name="{safe}" type="model">{mesh(verts, 0, ntri, sup, seam)}</object>\n')
+            top.append((oid, obj["slot"], []))
+    out.append("</resources>\n<build>\n")
+    for oid, _, _ in top:
+        out.append(f'<item objectid="{oid}"/>\n')
+    out.append("</build>\n</model>\n")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml",
                    '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -245,11 +269,14 @@ def write_3mf(path, objects):
                    '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                    '<Relationship Target="/3D/3dmodel.model" Id="rel0" '
                    'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
-        z.writestr("3D/3dmodel.model", "".join(parts))
-        # which filament each object uses (the command line can't set this for a 3MF)
+        z.writestr("3D/3dmodel.model", "".join(out))
+        # which filament each object / part uses (the command line can't set this for a 3MF)
         cfg = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n']
-        for n, obj in enumerate(objects, start=1):
-            cfg.append(f'<object id="{n}"><metadata key="extruder" value="{int(obj[3])}"/></object>\n')
+        for oid, slot, ids in top:
+            cfg.append(f'<object id="{oid}"><metadata key="extruder" value="{int(slot)}"/>')
+            for pid, pslot in ids:
+                cfg.append(f'<part id="{pid}" subtype="normal_part"><metadata key="extruder" value="{int(pslot)}"/></part>')
+            cfg.append("</object>\n")
         cfg.append("</config>\n")
         z.writestr("Metadata/model_settings.config", "".join(cfg))
 
@@ -1039,7 +1066,136 @@ def meshes_from_file(filename, data, work):
     return out
 
 
-def add_models(project, filename, data):
+MAX_SLOTS = 4      # the CC2's CANVAS has 4; the app's filament list goes up to 4 too
+
+
+def filament_for_type(printer, ftype, fallback):
+    """A filament preset of this type (PLA, PETG, ...) that suits the printer."""
+    if not ftype:
+        return fallback
+    try:
+        _mach, _procs, fils = choices_for(printer)
+    except Exception:
+        return fallback
+    want = ftype.strip().upper()
+    for f in fils:
+        if (f.get("type") or "").upper() == want:
+            return f["name"]
+    return fallback
+
+
+def add_3mf(project, filename, data, fresh):
+    """Import a Bambu Studio / OrcaSlicer / MakerWorld 3MF keeping its plates, layout, parts
+    in different filaments, filament colours and painted supports/seams. Returns (added, notes)."""
+    r = read_3mf(data)
+    root = os.path.splitext(filename)[0]
+    notes = []
+    settings = project["settings"]
+    fils = settings.setdefault("filaments", [])
+    used = sorted({p["extruder"] for o in r["objects"] for p in o["parts"]})
+    if used and used[-1] > MAX_SLOTS:
+        notes.append(f"This model uses {used[-1]} filaments; the app has {MAX_SLOTS}, "
+                     f"so filaments {MAX_SLOTS + 1}+ were put on filament {MAX_SLOTS}.")
+    need = min(MAX_SLOTS, used[-1] if used else 1)
+    base_name = (fils[0]["name"] if fils else DEFAULT_FILAMENT)
+    src = r["filaments"]
+    if fresh and src:
+        # take the file's colours and types for the filaments it uses
+        new = []
+        for i in range(need):
+            f = src[i] if i < len(src) else {}
+            new.append({"name": filament_for_type(settings.get("printer", ""), f.get("type"), base_name),
+                        "color": (f.get("color") or SLOT_COLORS[i % len(SLOT_COLORS)])[:7].upper()})
+        settings["filaments"] = new
+    else:
+        while len(fils) < need:
+            f = src[len(fils)] if len(fils) < len(src) else {}
+            fils.append({"name": filament_for_type(settings.get("printer", ""), f.get("type"), base_name),
+                         "color": (f.get("color") or SLOT_COLORS[len(fils) % len(SLOT_COLORS)])[:7].upper()})
+    nslots = max(1, len(settings["filaments"]))
+    slot_of = lambda e: max(0, min(e - 1, nslots - 1))
+
+    # Where the plates go: a new project takes the file's plates; adding to a project puts a
+    # one-plate file on the open plate (placed by the app) and a bigger one on new plates.
+    keep_layout = fresh or r["plates"] > 1
+    if fresh:
+        first_plate = 0
+        project["plates"] = max(1, r["plates"])
+    elif r["plates"] > 1:
+        first_plate = project["plates"]
+        project["plates"] = min(MAX_PLATES, project["plates"] + r["plates"])
+    else:
+        first_plate = project["plate"]
+
+    # centre each plate's group on this printer's bed, keeping the spacing from the file
+    try:
+        bed = resolve(settings)["bed"]
+    except Exception:
+        bed = [[0, 0], [256, 0], [256, 256], [0, 256]]
+    bx = (min(p[0] for p in bed) + max(p[0] for p in bed)) / 2
+    by = (min(p[1] for p in bed) + max(p[1] for p in bed)) / 2
+    boxes = {}
+    for o in r["objects"]:
+        lo, hi = bbox(o["verts"])
+        o["box"] = (lo, hi)
+        b = boxes.setdefault(o["plate"], [lo[0], lo[1], hi[0], hi[1]])
+        b[0], b[1], b[2], b[3] = min(b[0], lo[0]), min(b[1], lo[1]), max(b[2], hi[0]), max(b[3], hi[1])
+    shift = {k: (bx - (b[0] + b[2]) / 2, by - (b[1] + b[3]) / 2) for k, b in boxes.items()}
+
+    added = []
+    for o in r["objects"]:
+        oid = uuid.uuid4().hex[:10]
+        verts, size = normalize(o["verts"])
+        lo, hi = o["box"]
+        write_stl(os.path.join(PROJECTS, project["id"], "meshes", oid + ".stl"), verts)
+        parts = [{"name": p["name"][:80], "slot": slot_of(p["extruder"]), "triangles": p["triangles"]}
+                 for p in o["parts"]]
+        main = max(parts, key=lambda p: p["triangles"])["slot"]
+        plate = min(first_plate + o["plate"], project["plates"] - 1) if keep_layout else first_plate
+        pos = None
+        if keep_layout:
+            dx, dy = shift[o["plate"]]
+            pos = [round((lo[0] + hi[0]) / 2 + dx, 4), round((lo[1] + hi[1]) / 2 + dy, 4), 0]
+        obj = {"id": oid, "name": (o["name"] or root)[:80], "mesh": oid + ".stl",
+               "size": [round(v, 3) for v in size], "triangles": len(verts) // 9, "position": pos,
+               "quaternion": [0, 0, 0, 1], "scale": [1, 1, 1], "slot": main, "plate": plate}
+        if len(parts) > 1:
+            obj["parts"] = parts
+        paint = clean_paint({k: o["paint"].get(k, {}) for k in ("supports", "seam")})
+        if paint:
+            path = paint_path(project["id"], oid)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(paint, f, separators=(",", ":"))
+            obj["painted"] = True
+        project["objects"].append(obj)
+        added.append(obj)
+    if r["skipped"]:
+        notes.append(f"Left out {len(r['skipped'])} modifier/negative part{'s' if len(r['skipped']) > 1 else ''} "
+                     "(the app can't use those yet).")
+    if r["colors_painted"]:
+        notes.append("This model has painted colours, which the app can't show or print yet: "
+                     "those areas use the part's own filament.")
+    if r["plates"] > 1:
+        notes.append(f"Kept the file's {r['plates']} plates.")
+    return added, notes
+
+
+def add_models(project, filename, data, fresh=False):
+    """Returns (added objects, notes for the user)."""
+    if os.path.splitext(filename)[1].lower() == ".3mf":
+        before = json.loads(json.dumps(project))
+        try:
+            added, notes = add_3mf(project, filename, data, fresh)
+        except Exception as exc:   # an odd 3MF: let OrcaSlicer read it instead
+            project.clear()
+            project.update(before)
+            log("3mf import fell back to OrcaSlicer:", exc if isinstance(exc, Bad3MF) else traceback.format_exc())
+        else:
+            for n in range(project["plates"]):
+                drop_slice(project, n)
+            save_project(project)
+            return added, notes
     work = tempfile.mkdtemp(prefix="import-", dir=CACHE)
     try:
         meshes = meshes_from_file(filename, data, work)
@@ -1058,7 +1214,7 @@ def add_models(project, filename, data):
         raise ValueError("No models found in this file")
     drop_slice(project, project["plate"])
     save_project(project)
-    return added
+    return added, []
 
 
 # ---- auto orient -------------------------------------------------------------
@@ -1129,6 +1285,12 @@ def auto_orient(pid, oid):
 
 # ---- slicing ---------------------------------------------------------------
 
+def multi_part(obj):
+    """A model whose parts use different filaments (from a multi-colour 3MF)."""
+    parts = obj.get("parts") or []
+    return len(parts) > 1 and len({int(p.get("slot", 0)) for p in parts}) > 1
+
+
 def start_slice(pid, plate, thumb_png):
     job = jobs.get(pid)
     if job and job["state"] in ("waiting", "slicing"):
@@ -1156,7 +1318,7 @@ def slice_job(pid, plate, job, thumb_png):
             os.makedirs(os.path.join(work, "out"))
             files, slots, painted = [], [], []
             nslots = max(1, len(project["settings"].get("filaments") or []))
-            use_3mf = any(o.get("painted") for o in on_plate)
+            use_3mf = any(o.get("painted") or multi_part(o) for o in on_plate)
             for i, obj in enumerate(on_plate):
                 if obj.get("position") is None:
                     raise ValueError(f"“{obj['name']}” has no place on the plate yet")
@@ -1165,7 +1327,12 @@ def slice_job(pid, plate, job, thumb_png):
                 baked = transform(verts, matrix(obj["position"], obj["quaternion"], obj["scale"]))
                 slot = min(int(obj.get("slot", 0)), nslots - 1) + 1
                 if use_3mf:
-                    painted.append((obj["name"], baked, load_paint(pid, obj["id"]), slot))
+                    parts = None
+                    if multi_part(obj):
+                        parts = [(int(pt["triangles"]), min(int(pt.get("slot", 0)), nslots - 1) + 1)
+                                 for pt in obj["parts"]]
+                    painted.append({"name": obj["name"], "verts": baked, "paint": load_paint(pid, obj["id"]),
+                                    "slot": slot, "parts": parts})
                 else:
                     fn = f"{i + 1:02d}_{safe_file(obj['name'])}.stl"
                     write_stl(os.path.join(work, fn), baked)
@@ -1225,6 +1392,70 @@ def slice_job(pid, plate, job, thumb_png):
     except Exception as exc:
         log("slice failed", traceback.format_exc())
         job.update(state="error", message=str(exc) or "Slicing failed")
+
+
+# ---- inbox: files sent from other apps (iOS Share menu shortcut) -------------
+
+INBOX_FILE = os.path.join(DATA, "inbox.json")
+
+
+def inbox_key(reset=False):
+    """A private key for the inbox address, separate from the login, so the Shortcut never
+    holds the password. Reset makes the old address stop working."""
+    key = None
+    if not reset:
+        try:
+            with open(INBOX_FILE) as f:
+                key = json.load(f).get("key")
+        except (OSError, ValueError):
+            pass
+    if not key:
+        key = base64.urlsafe_b64encode(os.urandom(18)).decode()
+        fd = os.open(INBOX_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"key": key}, f)
+        os.replace(INBOX_FILE + ".tmp", INBOX_FILE)
+    return key
+
+
+def split_multipart(ctype, data):
+    """First file in a multipart/form-data body -> (filename, bytes), or None."""
+    m = re.search(r'boundary="?([^";]+)"?', ctype)
+    if not m:
+        return None
+    sep = b"--" + m.group(1).encode()
+    for chunk in data.split(sep)[1:]:
+        if chunk.startswith(b"--"):
+            break
+        head, _, body = chunk.partition(b"\r\n\r\n")
+        disp = re.search(rb'filename\*?=(?:UTF-8\'\')?"?([^"\r\n;]*)"?', head, re.I)
+        if disp is None:
+            continue
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        name = unquote(disp.group(1).decode("utf-8", "replace"))
+        return name, body
+    return None
+
+
+def sniff_name(data):
+    """A file name with the right extension for a file sent without one."""
+    if data[:2] == b"PK":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                if any(n.lower().endswith(".model") for n in z.namelist()):
+                    return "Shared model.3mf"
+        except zipfile.BadZipFile:
+            pass
+        return "Shared model.zip"
+    head = data[:2000].lstrip()
+    if head.startswith(b"ISO-10303-21"):
+        return "Shared model.step"
+    if len(data) >= 84 and 84 + struct.unpack_from("<I", data, 80)[0] * 50 == len(data) or head.startswith(b"solid"):
+        return "Shared model.stl"
+    if re.search(rb"^v\s", head, re.M):
+        return "Shared model.obj"
+    return "Shared model.stl"
 
 
 # ---- send to printer (Elegoo Centauri Carbon 2) ------------------------------
@@ -1408,6 +1639,8 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         if not path.startswith("/api/app/"):
             return self.send_json(404, {"error": "Not found"})
+        if path.rstrip("/") == "/api/app/inbox" and method == "POST":
+            return self.inbox(q)
         if not self.authorized():
             return
         parts = path[len("/api/app/"):].strip("/").split("/")
@@ -1421,8 +1654,49 @@ class Handler(BaseHTTPRequestHandler):
             log("error", traceback.format_exc())
             return self.send_json(500, {"error": f"Server error: {exc}"})
 
+    def inbox(self, q):
+        """POST /api/app/inbox?key=...&site=...: a model sent from the iOS Share menu (Shortcuts
+        "Get contents of URL", body = form with a file, or the file itself). Makes a project and
+        answers {"id", "open": link to it in the app}."""
+        if not hmac.compare_digest((q.get("key") or "").encode(), inbox_key().encode()):
+            return self.send_json(403, {"error": "This inbox address is wrong or was reset. Copy it again from the app menu."})
+        try:
+            data = self.body()
+            ctype = self.headers.get("Content-Type", "")
+            name = None
+            if ctype.lower().startswith("multipart/form-data"):
+                got = split_multipart(ctype, data)
+                if not got:
+                    raise ValueError("No file was sent")
+                name, data = got
+            if not data:
+                raise ValueError("No file was sent")
+            name = clean_name(name or q.get("name") or sniff_name(data))
+            if os.path.splitext(name)[1].lower() not in MODEL_EXTS:
+                name = clean_name(os.path.splitext(name)[0] + os.path.splitext(sniff_name(data))[1])
+            project = new_project(os.path.splitext(name)[0][:80])
+            try:
+                with project_lock(project["id"]):
+                    _added, notes = add_models(project, name, data, fresh=True)
+            except Exception:
+                shutil.rmtree(os.path.join(PROJECTS, project["id"]), ignore_errors=True)
+                raise
+            site = q.get("site") or ""
+            if not re.fullmatch(r"https?://[\w.\-\[\]:]+", site):
+                site = ""
+            log("inbox", "new project", project["id"], name)
+            return self.send_json(200, {"id": project["id"], "name": project["name"], "notes": notes,
+                                        "open": f"{site}/app/#p/{project['id']}"})
+        except ValueError as exc:
+            return self.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            log("error", traceback.format_exc())
+            return self.send_json(500, {"error": f"Server error: {exc}"})
+
     def dispatch(self, method, parts, q):
         head = parts[0]
+        if head == "inbox-key":
+            return self.send_json(200, {"key": inbox_key(reset=method == "POST")})
         if head == "status" and method == "GET":
             return self.send_json(200, {"ok": True, "orca": catalog().get("version")})
 
@@ -1517,11 +1791,11 @@ class Handler(BaseHTTPRequestHandler):
                     project = new_project(title[:80])
                     try:
                         with project_lock(project["id"]):
-                            add_models(project, name, data)
+                            _added, notes = add_models(project, name, data, fresh=True)
                     except Exception:
                         shutil.rmtree(os.path.join(PROJECTS, project["id"]), ignore_errors=True)
                         raise
-                    return self.send_json(200, load_project(project["id"]))
+                    return self.send_json(200, dict(load_project(project["id"]), notes=notes))
             pid = parts[1]
             base = pdir(pid)
             sub = parts[2] if len(parts) > 2 else ""
@@ -1561,13 +1835,18 @@ class Handler(BaseHTTPRequestHandler):
                             else:
                                 continue
                             before = {k: cur.get(k) for k in ("position", "quaternion", "scale", "slot", "plate")}
+                            before["parts"] = [pt.get("slot") for pt in cur.get("parts") or []]
                             if o.get("id") not in by_id:
                                 before = None
                             for k in ("position", "quaternion", "scale", "slot", "name", "plate"):
                                 if k in o:
                                     cur[k] = o[k]
+                            if isinstance(o.get("part_slots"), list) and cur.get("parts") \
+                                    and len(o["part_slots"]) == len(cur["parts"]):
+                                cur["parts"] = [dict(pt, slot=int(sl)) for pt, sl in zip(cur["parts"], o["part_slots"])]
                             cur["plate"] = max(0, min(project["plates"] - 1, int(cur.get("plate") or 0)))
-                            if before is None or any(before[k] != cur.get(k) for k in before):
+                            if before is None or any(before[k] != cur.get(k) for k in before if k != "parts") \
+                                    or before["parts"] != [pt.get("slot") for pt in cur.get("parts") or []]:
                                 dirty.add(cur["plate"])
                                 if before:
                                     dirty.add(before["plate"])
@@ -1617,8 +1896,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = self.body()
                 with project_lock(pid):
                     project = load_project(pid)
-                    added = add_models(project, name, data)
-                return self.send_json(200, {"added": added, "project": load_project(pid)})
+                    added, notes = add_models(project, name, data)
+                return self.send_json(200, {"added": added, "project": load_project(pid), "notes": notes})
             if sub == "paint" and len(parts) == 4:
                 oid = parts[3]
                 if method == "GET":
@@ -1730,7 +2009,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         if self.command == "GET" and ("/slice" in self.path or "/print" in self.path or "printer/" in self.path):
             return  # status polling would flood the log
-        log(self.address_string(), re.sub(r"([?&]auth=)[^&\s]+", r"\1***", fmt % args))
+        log(self.address_string(), re.sub(r"([?&](?:auth|key)=)[^&\s]+", r"\1***", fmt % args))
 
 
 def main():

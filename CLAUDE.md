@@ -124,6 +124,24 @@ a simple home page, so they can slice from any device and send prints to their
     "Copies…" adds N copies (offers how many fit) and arranges with spill-over.
     Arranging keeps clear of `bed_exclude_area` (CC2: 10 x 20 mm front-right
     corner) by dropping the cheapest edge strip.
+  - 3MF import (`app/threemf.py`, used by `add_3mf` in server.py; falls back to
+    OrcaSlicer `--export-stls` if it fails): keeps Bambu/Orca/MakerWorld plates
+    (model_settings.config `<plate>` / model_instance), layout (each plate's
+    group centred on our bed), parts with their own filament (`extruder`, part
+    over object) as `obj.parts` = [{name, slot, triangles}] over the merged mesh,
+    painted supports/seams, filament colours/types (project_settings.config;
+    new projects only, presets matched by type). Modifier/negative parts and
+    colour painting (paint_color) are dropped with a note. Multi-filament
+    objects slice via `plate.3mf` with OrcaSlicer parts (the CLI honours part
+    extruders: tested, 4 tools). Tested with OrcaSlicer's sample 3MFs (badge,
+    OrcaSliced, PA pattern), not a real MakerWorld download.
+  - Inbox for the iPad Share menu: POST /api/app/inbox?key=K&site=ORIGIN (no
+    login; key in data/app/inbox.json, 0600, reset from the app menu; logs mask
+    key=). Body = multipart form with a file (Shortcuts "Form") or the raw file
+    (type sniffed). Makes a new project, answers {id, open}. The app menu's
+    "Send models from other apps…" shows the address and the Shortcut steps
+    (Get Contents of URL POST form file=Shortcut Input → Get Dictionary Value
+    open → Open URLs). Bambu Handy itself can't send files to other apps.
 
 ## Known status / risks
 - Elegoo Slicer black screen: newer selkies uses labwc and reads

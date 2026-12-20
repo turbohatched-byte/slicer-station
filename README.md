@@ -109,6 +109,12 @@ log in with your `.env` user and password. It works like a phone slicer:
    you how many fit, and the rest go on new plates.
 8. **Auto orient** (Rotate panel): OrcaSlicer picks the best way up for the
    model, the same as in the desktop slicer.
+9. **MakerWorld / Bambu Studio 3MF files** keep their plates, layout, colours
+   (parts printed in different filaments) and filament colours. Change a part's
+   filament in the model's *Filament* panel.
+10. **Share menu**: app menu → *Send models from other apps…* shows how to make a
+   *Send to Slicer Station* shortcut, so any app that shares a model file (Files,
+   Safari downloads, Mail) can send it straight to the app.
 
 Share and "Add to home screen"
 as an app need HTTPS; over plain http use Download or Save to Prints.

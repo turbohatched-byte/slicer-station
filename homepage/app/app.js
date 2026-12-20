@@ -182,6 +182,27 @@ $("menuBtn").addEventListener("click", async () => {
   try { const s = await api("status"); $("aboutLine").textContent = `Slicing with OrcaSlicer ${s.orca} on your server.`; } catch (e) {}
 });
 
+// ---- inbox: the iPad Share menu shortcut posts files to a private address
+async function showInbox(reset) {
+  try {
+    const r = await api("inbox-key", reset ? { method: "POST" } : {});
+    const site = location.origin;
+    $("inboxUrl").value = `${site}/api/app/inbox?key=${encodeURIComponent(r.key)}&site=${encodeURIComponent(site)}`;
+  } catch (e) { toast(e.message, true); }
+}
+$("inboxBtn").addEventListener("click", () => { closeSheet("appMenu"); openSheet("inboxSheet"); showInbox(false); });
+$("inboxCopy").addEventListener("click", async () => {
+  const t = $("inboxUrl");
+  try { await navigator.clipboard.writeText(t.value); }
+  catch (e) { t.focus(); t.select(); t.setSelectionRange(0, t.value.length); document.execCommand("copy"); }
+  toast("Address copied");
+});
+$("inboxReset").addEventListener("click", async () => {
+  if (!confirm("Make a new address? The shortcut stops working until you paste the new one into it.")) return;
+  await showInbox(true);
+  toast("New address made. Paste it into the shortcut.");
+});
+
 async function openFiles(files, intoProject) {
   const file = files && files[0];
   if (!file) return;
@@ -201,12 +222,15 @@ async function openFiles(files, intoProject) {
       const res = await upload(`projects/${project.id}/models?name=${encodeURIComponent(file.name)}`, file, progress);
       project = res.project;
       await syncModels();
-      placeNew(res.added.map((o) => o.id));
+      placeNew(res.added.filter((o) => !o.position).map((o) => o.id));
       resetView();
-      toast(`Added ${res.added.length} model${res.added.length === 1 ? "" : "s"}`);
+      updateSettingsLine();
+      updateStatus();
+      toast([`Added ${res.added.length} model${res.added.length === 1 ? "" : "s"}.`, ...(res.notes || [])].join(" "), false, (res.notes || []).length ? 8000 : 2600);
     } else {
       const p = await upload(`projects?name=${encodeURIComponent(file.name)}`, file, progress);
       location.hash = `#p/${p.id}`;
+      if ((p.notes || []).length) setTimeout(() => toast(p.notes.join(" "), false, 9000), 1200);
     }
   } catch (e) {
     toast(e.message, true, 6000);
@@ -446,6 +470,7 @@ async function syncModels() {
         geom.computeBoundingBox();
         meshCache.set(project.id + o.mesh, geom);
       }
+      if (o.parts && o.parts.length > 1) geom = geom.clone();   // its own part colours
       mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.55, metalness: 0.05 }));
       mesh.userData.id = o.id;
       models.set(o.id, mesh);
@@ -465,10 +490,30 @@ function slotColor(i) {
   const f = project.settings.filaments || [];
   return (f[i] && f[i].color) || SLOT_COLORS[i % SLOT_COLORS.length];
 }
+const hasParts = (o) => !!(o && o.parts && o.parts.length > 1);
+// A model made of parts in different filaments: colour each part through vertex colours.
+function partColors(m, o) {
+  const key = o.parts.map((p) => slotColor(p.slot || 0)).join();
+  if (m.userData.partKey === key) return;
+  m.userData.partKey = key;
+  const g = m.geometry, n = g.attributes.position.count;
+  let col = g.getAttribute("color");
+  if (!col || col.count !== n) { col = new THREE.BufferAttribute(new Float32Array(n * 3), 3); g.setAttribute("color", col); }
+  const c = new THREE.Color();
+  let v = 0;
+  for (const p of o.parts) {
+    c.set(slotColor(p.slot || 0));
+    for (let t = 0; t < p.triangles * 3 && v < n; t++, v++) col.setXYZ(v, c.r, c.g, c.b);
+  }
+  col.needsUpdate = true;
+  if (!m.material.vertexColors) { m.material.vertexColors = true; m.material.needsUpdate = true; }
+}
 function paintModel(id) {
   const m = models.get(id), o = objById(id);
   if (!m || !o) return;
-  const c = new THREE.Color(slotColor(o.slot || 0));
+  let c;
+  if (hasParts(o)) { partColors(m, o); c = new THREE.Color(0xffffff); }
+  else c = new THREE.Color(slotColor(o.slot || 0));
   if (m.userData.out) c.lerp(new THREE.Color(0xe5534b), 0.75);
   m.material.color.copy(c);
   m.material.emissive.set(id === selected ? 0x3a2a10 : 0x000000);
@@ -515,7 +560,8 @@ const save = debounce(async () => {
 function saveNow() { save.flush && project && save.flush(); }
 function savePayload(p) {
   return {
-    objects: p.objects.map(({ id, position, quaternion, scale, slot, name, copy_of, plate }) => ({ id, position, quaternion, scale, slot, name, copy_of, plate: plate || 0 })),
+    objects: p.objects.map(({ id, position, quaternion, scale, slot, name, copy_of, plate, parts }) => ({ id, position, quaternion, scale, slot, name, copy_of, plate: plate || 0,
+      part_slots: parts ? parts.map((pt) => pt.slot || 0) : undefined })),
     settings: p.settings, plates: p.plates || 1, plate: p.plate || 0 };
 }
 
@@ -719,12 +765,35 @@ function fillPanel() {
   $("sizeLine").textContent = `Size: ${s.x.toFixed(1)} × ${s.y.toFixed(1)} × ${s.z.toFixed(1)} mm`;
   const slots = $("objSlots");
   slots.innerHTML = "";
+  const multi = hasParts(o);
+  const setAll = (i) => { o.slot = i; if (o.parts) for (const p of o.parts) p.slot = i; paintModel(o.id); changed([o.id]); fillPanel(); };
   (project.settings.filaments || []).forEach((f, i) => {
     const b = document.createElement("button");
-    b.className = "slot-chip" + ((o.slot || 0) === i ? " on" : "");
+    b.className = "slot-chip" + (!multi && (o.slot || 0) === i ? " on" : "");
     b.innerHTML = `<span class="dot" style="background:${esc(f.color || slotColor(i))}"></span>${i + 1} · ${esc(shortName(f.name))}`;
-    b.onclick = () => { o.slot = i; paintModel(o.id); changed([o.id]); fillPanel(); };
+    b.onclick = () => setAll(i);
     slots.appendChild(b);
+  });
+  $("slotHint").textContent = multi
+    ? `This model has ${o.parts.length} parts. Tap a filament above to print it all in one, or pick per part below.`
+    : "Choose which filament prints this model. Add filaments in print settings.";
+  const plist = $("objParts");
+  plist.classList.toggle("hidden", !multi);
+  plist.innerHTML = "";
+  if (multi) o.parts.forEach((p, k) => {
+    const row = document.createElement("div");
+    row.className = "part-row";
+    const dup = !p.name || o.parts.filter((q) => q.name === p.name).length > 1;
+    row.innerHTML = `<span>${esc(dup ? `Part ${k + 1}` : p.name)}</span>`;
+    (project.settings.filaments || []).forEach((f, i) => {
+      const b = document.createElement("button");
+      b.className = "slot-chip" + ((p.slot || 0) === i ? " on" : "");
+      b.title = `Filament ${i + 1}`;
+      b.innerHTML = `<span class="dot" style="background:${esc(f.color || slotColor(i))}"></span>`;
+      b.onclick = () => { p.slot = i; paintModel(o.id); changed([o.id]); fillPanel(); };
+      row.appendChild(b);
+    });
+    plist.appendChild(row);
   });
   const plates = $("objPlates");
   plates.innerHTML = "";
@@ -807,7 +876,7 @@ function makeCopy(o) {
   }
   project.objects.push(copy);
   const src = models.get(o.id);
-  const mesh = new THREE.Mesh(src.geometry, src.material.clone());
+  const mesh = new THREE.Mesh(hasParts(o) ? src.geometry.clone() : src.geometry, src.material.clone());
   mesh.userData.id = id;
   mesh.position.copy(src.position);
   mesh.quaternion.copy(src.quaternion);
@@ -1310,7 +1379,8 @@ function renderSettings() {
     const rm = row.querySelector(".icon-btn");
     if (rm) rm.addEventListener("click", () => {
       s.filaments.splice(i, 1);
-      for (const o of project.objects) if ((o.slot || 0) >= i && o.slot > 0) o.slot = (o.slot || 0) === i ? 0 : o.slot - 1;
+      const shift = (v) => ((v || 0) >= i && v > 0 ? ((v || 0) === i ? 0 : v - 1) : v || 0);
+      for (const o of project.objects) { o.slot = shift(o.slot); if (o.parts) for (const p of o.parts) p.slot = shift(p.slot); }
       settingsChanged(true); renderSettings();
     });
     list.appendChild(row);

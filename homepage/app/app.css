@@ -225,3 +225,18 @@ button.printer-card { width: 100%; text-align: left; color: var(--text); font: i
 .plate-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
 .plate-row > span { font-size: 13px; color: var(--muted); }
 .plate-row .slot-chip { padding: 6px 12px; }
+
+/* ---- parts of a multi-colour model ---- */
+.part-list { max-height: 34vh; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.part-row { display: flex; align-items: center; gap: 8px; }
+.part-row > span { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.part-row .slot-chip { padding: 5px 9px; gap: 0; }
+.part-row .slot-chip .dot { width: 16px; height: 16px; }
+
+/* ---- inbox (Share menu shortcut) ---- */
+.inbox { overflow-y: auto; }
+.inbox p, .inbox li { font-size: 14px; line-height: 1.45; }
+.inbox ol { padding-left: 20px; margin: 14px 0; }
+.inbox li { margin-bottom: 8px; }
+.inbox textarea { width: 100%; font: 13px ui-monospace, monospace; background: var(--panel2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 10px; padding: 8px; resize: none; margin-top: 4px; }

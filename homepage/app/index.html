@@ -153,7 +153,8 @@
       </div>
       <div class="mode-body hidden" data-for="color">
         <div class="slots" id="objSlots"></div>
-        <p class="hint">Choose which filament prints this model. Add filaments in print settings.</p>
+        <div class="part-list hidden" id="objParts"></div>
+        <p class="hint" id="slotHint">Choose which filament prints this model. Add filaments in print settings.</p>
       </div>
       <div class="mode-body hidden" data-for="paint">
         <div class="switch-row"><span>Paint</span>
@@ -322,10 +323,44 @@
     <div class="sheet-head"><h2>Slicer</h2>
       <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="sheet-body">
+      <button class="menu-item" id="inboxBtn">Send models from other apps…</button>
       <a class="menu-item" href="../upload.html">Files in the Prints folder</a>
       <a class="menu-item" href="../">Slicer Station home</a>
       <button class="menu-item" id="logoutBtn">Log out</button>
       <p class="hint" id="aboutLine"></p>
+    </div>
+  </div>
+</div>
+
+<!-- ============ Share menu shortcut (inbox) ============ -->
+<div id="inboxSheet" class="overlay hidden">
+  <div class="sheet tall">
+    <div class="sheet-head"><h2>Send from other apps</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="sheet-body inbox">
+      <p>Make a <b>Send to Slicer Station</b> button for the iPad Share menu once. Then, in Files,
+        Safari downloads (MakerWorld's <i>Download 3MF</i>), Mail or any app that shares a model file:
+        tap <b>Share → Send to Slicer Station</b> and it opens here as a new project.</p>
+      <label class="muted">Your private inbox address</label>
+      <textarea id="inboxUrl" readonly rows="3"></textarea>
+      <div class="row-btns"><button class="btn primary" id="inboxCopy">Copy address</button></div>
+      <ol>
+        <li>Tap <b>Copy address</b> above.</li>
+        <li>Open the <b>Shortcuts</b> app, tap <b>+</b> and name the shortcut <b>Send to Slicer Station</b>.</li>
+        <li>Tap the <b>ⓘ</b> (details) button and turn on <b>Show in Share Sheet</b>. Tap
+          <b>Receive</b> and choose only <b>Files</b>.</li>
+        <li>Add the action <b>Get Contents of URL</b>. Tap <i>URL</i> and paste the address.</li>
+        <li>Tap the <b>›</b> arrow on that action: set <b>Method</b> to <b>POST</b> and
+          <b>Request Body</b> to <b>Form</b>. Tap <b>Add new field → File</b>, type <b>file</b> as the key,
+          and for the value pick <b>Shortcut Input</b>.</li>
+        <li>Add the action <b>Get Dictionary Value</b>: Get <b>Value</b> for key <b>open</b> in
+          <b>Contents of URL</b>.</li>
+        <li>Add the action <b>Open URLs</b> (it uses the Dictionary Value). Tap <b>Done</b>.</li>
+      </ol>
+      <p class="hint">The first time, the iPad asks if Shortcuts may connect to your server: tap <b>Allow</b>.
+        It works only on your home Wi-Fi. The address works without your password, so keep it private.
+        If it ever gets out, make a new one (the old one stops working) and paste it into the shortcut again.</p>
+      <div class="row-btns"><button class="btn" id="inboxReset">Make a new address</button></div>
     </div>
   </div>
 </div>
