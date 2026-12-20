@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 import elegoo
+from camera import camera, CameraError
 from opc import read_opc
 
 # ---- settings --------------------------------------------------------------
@@ -1227,6 +1228,43 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, public_printer(printer_config()))
             if sub == "" and method == "PUT":
                 return self.send_json(200, public_printer(save_printer_config(self.json_body())))
+            if sub == "camera.jpg" and method == "GET":
+                host = printer_config().get("host")
+                if not host:
+                    raise ValueError("Add your printer's IP address first")
+                try:
+                    jpeg = camera.snapshot(host)
+                except CameraError as exc:
+                    return self.send_json(503, {"error": str(exc)})
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpeg)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(jpeg)
+                return
+            if sub == "camera" and method == "GET":
+                host = printer_config().get("host")
+                if not host:
+                    raise ValueError("Add your printer's IP address first")
+                try:   # wait for the first picture so a broken camera gives a clear error
+                    camera.snapshot(host)
+                except CameraError as exc:
+                    return self.send_json(503, {"error": str(exc)})
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                try:
+                    for jpeg in camera.frames(host):
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                         + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, CameraError, OSError):
+                    pass
+                self.close_connection = True
+                return
             if sub == "control" and method == "POST":
                 action = str(self.json_body().get("action", ""))
                 if not printer_lock.acquire(timeout=5):
@@ -1400,9 +1438,9 @@ class Handler(BaseHTTPRequestHandler):
         self.route("PUT")
 
     def log_message(self, fmt, *args):
-        if self.command == "GET" and ("/slice" in self.path or "/print" in self.path or "printer/status" in self.path):
+        if self.command == "GET" and ("/slice" in self.path or "/print" in self.path or "printer/" in self.path):
             return  # status polling would flood the log
-        log(self.address_string(), fmt % args)
+        log(self.address_string(), re.sub(r"([?&]auth=)[^&\s]+", r"\1***", fmt % args))
 
 
 def main():

@@ -89,6 +89,11 @@ a simple home page, so they can slice from any device and send prints to their
     /api/app/printer/control; home page has a printer card that opens the
     printer sheet without a sliced plate. (Resume 1023 is commented out in
     elegoo-link's table, so it is the least certain.)
+    Camera: `app/camera.py` holds ONE MJPEG connection to PRINTER:8080
+    (`/?action=stream`, fallback `/mjpeg`; from lantern-eight/elegoo-printer-proxy,
+    CC0) and fans frames out to viewers (/api/app/printer/camera multipart,
+    camera.jpg snapshot); closes 20 s after the last viewer. The CC2 camera
+    allows few viewers and is reported to hang when overloaded. Logs mask ?auth=.
     User's CC2 is at 10.0.0.225. Tested against a fake printer here, then
     CONFIRMED WORKING on the real CC2 (2026-12-20): sent from the iPad and printing.
 

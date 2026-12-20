@@ -201,3 +201,12 @@ input.plain:focus { outline: none; border-bottom: 1px solid var(--accent); }
 .send-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
 button.printer-card { width: 100%; text-align: left; color: var(--text); font: inherit; cursor: pointer; margin-bottom: 14px; }
 .printer-card .chev { color: var(--muted); font-size: 20px; }
+.cam { position: relative; margin-top: 12px; border-radius: 12px; overflow: hidden; background: #000;
+  aspect-ratio: 16 / 9; border: 1px solid var(--line); }
+.cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cam-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 16px; color: var(--muted); font-size: 14px; }
+.cam-msg.hidden { display: none; }
+.cam-toggle { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.6); color: #fff; border: 0;
+  border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.cam-show { display: block; margin: 10px 0 0; }

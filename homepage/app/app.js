@@ -1233,7 +1233,7 @@ async function openPrinterSheet(withSend) {
   $("prCode").value = "";
   $("prCode").placeholder = printerCfg.has_code ? "Saved (type to change)" : "Leave empty if none";
   showPrinterForm(!printerCfg.host);
-  if (printerCfg.host) refreshPrinter();
+  if (printerCfg.host) { refreshPrinter(); startCamera(); }
 }
 $("prEdit").addEventListener("click", () => showPrinterForm($("prForm").classList.contains("hidden")));
 function showPrinterForm(show) {
@@ -1251,6 +1251,7 @@ $("prSave").addEventListener("click", async () => {
     printerCfg = await api("printer", { method: "PUT", json: body });
     showPrinterForm(false);
     refreshPrinter();
+    stopCamera(); startCamera();
   } catch (e) { toast(e.message, true); }
 });
 
@@ -1303,6 +1304,41 @@ $("pauseBtn").addEventListener("click", () => printerControl($("pauseBtn").datas
 $("stopBtn").addEventListener("click", () => {
   if (confirm("Stop this print? It can't be continued afterwards.")) printerControl("stop");
 });
+
+// camera: one shared stream from the server; it only runs while this sheet is open
+let camOn = localStorage.getItem("slicerStationCam") !== "off";
+let camRunning = false;
+function startCamera() {
+  if (!printerCfg || !printerCfg.host || !camOn) { stopCamera(); $("camShow").classList.toggle("hidden", !(printerCfg && printerCfg.host)); return; }
+  $("camShow").classList.add("hidden");
+  $("camBox").classList.remove("hidden");
+  if (camRunning) return;
+  camRunning = true;
+  $("camMsg").textContent = "Starting the camera…";
+  $("camMsg").classList.remove("hidden");
+  const img = $("camImg");
+  img.onload = () => $("camMsg").classList.add("hidden");
+  img.onerror = async () => {
+    if (!camRunning) return;
+    camRunning = false;
+    let msg = "The camera isn't available.";
+    try { await api("printer/camera.jpg"); } catch (e) { msg = e.message; }
+    $("camMsg").innerHTML = `${esc(msg)}<br><button class="link" id="camRetry">Try again</button>`;
+    $("camMsg").classList.remove("hidden");
+    $("camRetry").onclick = startCamera;
+  };
+  img.src = `${API}printer/camera?auth=${encodeURIComponent(auth)}&t=${Date.now()}`;
+}
+function stopCamera() {
+  camRunning = false;
+  $("camImg").onerror = null;
+  $("camImg").removeAttribute("src");   // closes the stream
+  $("camBox").classList.add("hidden");
+}
+$("camToggle").addEventListener("click", () => { camOn = false; localStorage.setItem("slicerStationCam", "off"); stopCamera(); $("camShow").classList.remove("hidden"); });
+$("camShow").addEventListener("click", () => { camOn = true; localStorage.setItem("slicerStationCam", "on"); startCamera(); });
+new MutationObserver(() => { if ($("sendSheet").classList.contains("hidden")) stopCamera(); })
+  .observe($("sendSheet"), { attributes: true, attributeFilter: ["class"] });
 
 async function homePrinterStatus() {
   try { printerCfg = await api("printer"); } catch (e) { return; }
