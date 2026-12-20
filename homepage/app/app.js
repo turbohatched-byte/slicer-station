@@ -571,6 +571,8 @@ function placeNew(ids) {
     m.updateMatrixWorld(true);
     taken.push(new THREE.Box3().setFromObject(m));
   }
+  const e = excludeBox();
+  if (e) taken.push(new THREE.Box3(new THREE.Vector3(e.x0, e.y0, 0), new THREE.Vector3(e.x1, e.y1, 1)));
   const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
   for (const id of ids) {
     const m = models.get(id);
@@ -600,20 +602,47 @@ function placeNew(ids) {
   changed(ids);
 }
 
-function arrange() {
-  const b = bedBounds();
-  const gap = 8;
-  const items = [...models.values()].map((m) => ({ m, f: footprint(m) })).sort((a, c) => c.f.d * c.f.w - a.f.d * a.f.w);
-  const rows = [];
-  let row = { items: [], w: 0, d: 0 };
-  const maxW = b.x1 - b.x0 - 4;
+const ARRANGE_GAP = 8;
+function excludeBox() {
+  const ex = printerInfo?.exclude || [];
+  if (ex.length < 3) return null;
+  const xs = ex.map((p) => p[0]), ys = ex.map((p) => p[1]);
+  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+}
+// The bed area for arranging: when a no-print area sits at an edge (the CC2 has one in a
+// front corner), leave out the strip along whichever side loses the least.
+function arrangeBounds() {
+  const b = bedBounds(), e = excludeBox();
+  if (!e) return b;
+  const opts = [];
+  if (e.x1 >= b.x1 - 0.5) opts.push({ ...b, x1: e.x0 });
+  if (e.x0 <= b.x0 + 0.5) opts.push({ ...b, x0: e.x1 });
+  if (e.y0 <= b.y0 + 0.5) opts.push({ ...b, y0: e.y1 });
+  if (e.y1 >= b.y1 - 0.5) opts.push({ ...b, y1: e.y0 });
+  const area = (q) => (q.x1 - q.x0) * (q.y1 - q.y0);
+  return opts.sort((p, q) => area(q) - area(p))[0] || b;
+}
+// Shelf packing: rows of models, biggest first. Returns one list of rows per plate needed.
+function shelfPack(items, b, gap = ARRANGE_GAP) {
+  const maxW = b.x1 - b.x0 - 4, maxD = b.y1 - b.y0 - 4;
+  const depth = (rows) => rows.reduce((s, r) => s + r.d, 0) + gap * Math.max(0, rows.length - 1);
+  const plates = [];
+  let rows = [];
   for (const it of items) {
-    if (row.items.length && row.w + gap + it.f.w > maxW) { rows.push(row); row = { items: [], w: 0, d: 0 }; }
-    row.w += (row.items.length ? gap : 0) + it.f.w;
-    row.d = Math.max(row.d, it.f.d);
-    row.items.push(it);
+    const cur = rows[rows.length - 1];
+    if (cur && cur.w + gap + it.f.w <= maxW && depth(rows) - cur.d + Math.max(cur.d, it.f.d) <= maxD) {
+      cur.items.push(it); cur.w += gap + it.f.w; cur.d = Math.max(cur.d, it.f.d);
+    } else if (!cur || depth(rows) + gap + it.f.d <= maxD) {
+      rows.push({ items: [it], w: it.f.w, d: it.f.d });
+    } else {
+      plates.push(rows);
+      rows = [{ items: [it], w: it.f.w, d: it.f.d }];
+    }
   }
-  if (row.items.length) rows.push(row);
+  if (rows.length) plates.push(rows);
+  return plates;
+}
+function layRows(rows, b, gap = ARRANGE_GAP) {
   const total = rows.reduce((s, r) => s + r.d, 0) + gap * (rows.length - 1);
   let y = (b.y0 + b.y1) / 2 - total / 2;
   for (const r of rows) {
@@ -625,10 +654,44 @@ function arrange() {
     }
     y += r.d + gap;
   }
-  changed([...models.keys()]);
-  if (total > b.y1 - b.y0) toast("Not everything fits on one plate.", true);
 }
-$("arrangeBtn").addEventListener("click", () => { if (models.size) arrange(); });
+const sortBySize = (items) => items.sort((a, c) => c.f.d * c.f.w - a.f.d * a.f.w);
+// spill: "ask" (confirm first), true (just do it) or false (keep everything on this plate)
+function arrange(spill = "ask") {
+  const b = arrangeBounds();
+  const items = sortBySize([...models.values()].map((m) => ({ m, f: footprint(m) })));
+  let plates = shelfPack(items, b);
+  if (plates.length > 1 && spill === "ask")
+    spill = confirm(`Not everything fits on this plate. Put the rest on ${plates.length - 1} new plate${plates.length > 2 ? "s" : ""}?`);
+  if (plates.length > 1 && !spill) {
+    // old behaviour: everything on this plate, overflowing (shown in red)
+    plates = [plates.flat()];
+    toast("Not everything fits on one plate.", true);
+  }
+  layRows(plates[0], b);
+  const moved = [], firstNew = (project.plates || 1) + 1;
+  plates.slice(1).forEach((rows, i) => {
+    const k = (project.plates || 1);
+    project.plates = k + 1;
+    layRows(rows, b);
+    for (const r of rows) for (const it of r.items) {
+      const id = it.m.userData.id;
+      writeBack(id);
+      objById(id).plate = k;
+      modelGroup.remove(it.m);
+      models.delete(id);
+      moved.push(id);
+    }
+    unslice(k);
+  });
+  if (moved.length) {
+    if (selected && !models.has(selected)) select(null);
+    const last = project.plates, where = firstNew === last ? `Plate ${last}` : `Plates ${firstNew}–${last}`;
+    toast(`${moved.length} model${moved.length === 1 ? "" : "s"} moved to ${where}`, false, 4000);
+  }
+  changed([...models.keys()]);
+}
+$("arrangeBtn").addEventListener("click", () => { if (models.size) { arrange(); resetView(); } });
 
 // ---- selection & object panel
 function select(id) {
@@ -734,10 +797,7 @@ document.querySelectorAll("[data-scale]").forEach((b) => b.addEventListener("cli
   if (!m) return;
   setScale(b.dataset.scale === "reset" ? 1 : m.scale.x * parseFloat(b.dataset.scale));
 }));
-$("dupBtn").addEventListener("click", async () => {
-  const o = objById(selected);
-  if (!o) return;
-  await savePaintNow();             // the server copies the saved paint to the copy
+function makeCopy(o) {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (x) => x.toString(16).padStart(2, "0")).join("");
   const copy = { ...JSON.parse(JSON.stringify(o)), id, copy_of: o.id, name: o.name };
   if (paintData.has(o.id)) {
@@ -754,8 +814,61 @@ $("dupBtn").addEventListener("click", async () => {
   mesh.scale.copy(src.scale);
   models.set(id, mesh);
   modelGroup.add(mesh);
+  return id;
+}
+$("dupBtn").addEventListener("click", async () => {
+  const o = objById(selected);
+  if (!o) return;
+  await savePaintNow();             // the server copies the saved paint to the copy
+  const id = makeCopy(o);
   placeNew([id]);
   select(id);
+});
+// How many more copies of a model fit on this plate (everything re-arranged)
+function copiesThatFit(id) {
+  const b = arrangeBounds(), f = footprint(models.get(id));
+  const base = [...models.values()].map((m) => ({ m, f: footprint(m) }));
+  let n = 0;
+  while (n < 300 && shelfPack(sortBySize([...base, ...Array.from({ length: n + 1 }, () => ({ f }))]), b).length === 1) n++;
+  return n;
+}
+$("copiesBtn").addEventListener("click", async () => {
+  const o = objById(selected);
+  if (!o) return;
+  const fit = copiesThatFit(o.id);
+  const ans = prompt(`How many more copies of “${o.name}”?\n${fit} more fit on this plate. More than that go on new plates.`, String(Math.max(1, fit)));
+  const n = Math.min(300, Math.floor(Number(ans)));
+  if (!ans || !(n > 0)) return;
+  await savePaintNow();
+  select(null);
+  for (let i = 0; i < n; i++) makeCopy(o);
+  arrange(true);
+  resetView();
+  if (n > fit) return;
+  toast(`Added ${n} cop${n === 1 ? "y" : "ies"}`);
+});
+
+// ---- auto orient (OrcaSlicer's own orientation, run on the server)
+$("autoOrientBtn").addEventListener("click", async () => {
+  const id = selected, m = models.get(id);
+  if (!m) return;
+  const btn = $("autoOrientBtn");
+  btn.disabled = true;
+  btn.textContent = "Orienting…";
+  try {
+    const r = await api(`projects/${project.id}/orient/${id}`, { method: "POST" });
+    if (!models.has(id)) return;
+    m.updateMatrixWorld(true);
+    const before = new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3());
+    m.quaternion.fromArray(r.quaternion);
+    dropToBed(m);
+    const after = new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3());
+    m.position.x += before.x - after.x;     // keep it where it was on the plate
+    m.position.y += before.y - after.y;
+    changed([id]);
+    if (selected === id) fillPanel();
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = "Auto orient"; }
 });
 $("delBtn").addEventListener("click", () => {
   const id = selected;

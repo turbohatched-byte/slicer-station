@@ -104,6 +104,11 @@ log in with your `.env` user and password. It works like a phone slicer:
    model's *Move* panel has *Plate* buttons to send it to another plate. Each
    plate is sliced, previewed, saved and sent on its own (files end in
    `_plate2` and so on).
+   *Arrange* puts whatever doesn't fit on new plates (it asks first).
+   *Copies…* (on a selected model) adds as many copies as you like; it tells
+   you how many fit, and the rest go on new plates.
+8. **Auto orient** (Rotate panel): OrcaSlicer picks the best way up for the
+   model, the same as in the desktop slicer.
 
 Share and "Add to home screen"
 as an app need HTTPS; over plain http use Download or Save to Prints.

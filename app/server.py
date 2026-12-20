@@ -1061,6 +1061,72 @@ def add_models(project, filename, data):
     return added
 
 
+# ---- auto orient -------------------------------------------------------------
+
+orient_lock = threading.Lock()
+
+
+def rotation_of(transform):
+    """3MF transform "m00 m01 m02 m10 ... m32" (row vectors) -> 3x3 rotation for column vectors."""
+    m = [float(v) for v in transform.split()]
+    if len(m) != 12:
+        raise ValueError("bad transform")
+    return [[m[0], m[3], m[6]], [m[1], m[4], m[7]], [m[2], m[5], m[8]]]
+
+
+def matmul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def quaternion_of(r):
+    """3x3 rotation -> [x, y, z, w] (three.js order)."""
+    t = r[0][0] + r[1][1] + r[2][2]
+    if t > 0:
+        s = math.sqrt(t + 1) * 2
+        q = [(r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, s / 4]
+    elif r[0][0] > r[1][1] and r[0][0] > r[2][2]:
+        s = math.sqrt(1 + r[0][0] - r[1][1] - r[2][2]) * 2
+        q = [s / 4, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s]
+    elif r[1][1] > r[2][2]:
+        s = math.sqrt(1 + r[1][1] - r[0][0] - r[2][2]) * 2
+        q = [(r[0][1] + r[1][0]) / s, s / 4, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s]
+    else:
+        s = math.sqrt(1 + r[2][2] - r[0][0] - r[1][1]) * 2
+        q = [(r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, s / 4, (r[1][0] - r[0][1]) / s]
+    n = math.sqrt(sum(v * v for v in q)) or 1
+    return [round(v / n, 6) for v in q]
+
+
+def auto_orient(pid, oid):
+    """Let OrcaSlicer pick the best way up for one model (its --orient, as in the desktop app).
+    Returns the rotation from the stored mesh as a quaternion."""
+    project = load_project(pid)
+    obj = next((o for o in project["objects"] if o["id"] == oid), None)
+    if obj is None:
+        raise KeyError(oid)
+    work = tempfile.mkdtemp(prefix="orient-", dir=CACHE)
+    try:
+        shutil.copyfile(os.path.join(pdir(pid), "meshes", obj["mesh"]), os.path.join(work, "model.stl"))
+        with orient_lock:
+            proc, result = run_orca(["--orient", "1", "--arrange", "0", "--export-3mf", "out.3mf", "model.stl"],
+                                    work, timeout=180)
+        out = os.path.join(work, "out.3mf")
+        if not os.path.exists(out):
+            raise ValueError("Auto orient didn't work: " + orca_problem(proc, result))
+        with zipfile.ZipFile(out) as z:
+            model = z.read("3D/3dmodel.model").decode("utf-8", "replace")
+        r = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        item = re.search(r"<item\b[^>]*\btransform=\"([^\"]+)\"", model)
+        comp = re.search(r"<component\b[^>]*\btransform=\"([^\"]+)\"", model)
+        if item:
+            r = rotation_of(item.group(1))
+        if comp:
+            r = matmul(r, rotation_of(comp.group(1)))
+        return quaternion_of(r)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 # ---- slicing ---------------------------------------------------------------
 
 def start_slice(pid, plate, thumb_png):
@@ -1576,6 +1642,8 @@ class Handler(BaseHTTPRequestHandler):
                         drop_slice(project, obj["plate"])
                         save_project(project)
                     return self.send_json(200, {"painted": bool(paint)})
+            if sub == "orient" and method == "POST" and len(parts) == 4:
+                return self.send_json(200, {"quaternion": auto_orient(pid, parts[3])})
             if sub == "mesh" and method == "GET" and len(parts) == 4:  # meshes never change, so they can be cached
                 fn = os.path.basename(parts[3])
                 return self.send_file(os.path.join(base, "meshes", fn), "model/stl", cache=True)
